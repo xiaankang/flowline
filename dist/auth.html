@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#5264d9">
+  <meta name="description" content="登录 Flowline 流线，保存你的流程图、思维导图，与好友一起协作。">
+  <title>账号 · Flowline 流线</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/auth.css">
+</head>
+<body>
+  <header class="auth-header">
+    <a class="brand" href="/" aria-label="返回 Flowline 工作台"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 9h14v14H9z" fill="none" stroke="currentColor" stroke-width="2.5"/><rect x="3" y="3" width="11" height="11" rx="3" fill="currentColor"/><rect x="18" y="18" width="11" height="11" rx="3" fill="currentColor"/></svg><strong>Flowline<span>流线</span></strong></a>
+    <a class="back-link" href="/">返回工作台 <span aria-hidden="true">↗</span></a>
+  </header>
+  <main class="auth-layout">
+    <section class="auth-intro" aria-labelledby="intro-heading">
+      <span class="eyebrow">把想法连接起来</span>
+      <h1 id="intro-heading">每一个好想法，<br>都有下一步。</h1>
+      <p class="intro-copy">用流程图理清路径，用思维导图展开灵感。<br>登录自己的空间，让创作安心延续。</p>
+      <div class="idea-map" aria-hidden="true"><div class="idea-root">一个好想法</div><div class="idea-stem"></div><div class="idea-branches"><div>梳理故事脉络</div><div>连接角色关系</div><div>和好友一起完善</div></div></div>
+      <div class="intro-foot"><span class="private-dot" aria-hidden="true"></span>独立账号 · 私有文件 · 按需分享</div>
+    </section>
+    <section class="auth-card" aria-labelledby="auth-title" aria-busy="true" id="auth-card">
+      <div class="card-heading"><span class="card-kicker" id="auth-kicker">欢迎来到 Flowline</span><h2 id="auth-title" tabindex="-1">正在连接账号服务</h2><p id="auth-description">请稍候…</p></div>
+      <div class="auth-notice error" id="auth-error" role="alert" tabindex="-1" hidden></div>
+      <div class="auth-notice" id="auth-notice" role="status" hidden></div>
+      <div class="setup-help" id="setup-help" hidden><strong>先完成一次初始化</strong><p>在部署这台服务的电脑上运行以下命令，获取初始化凭证。凭证只用于创建管理员，请勿转发。</p><code>docker compose exec app cat /app/data/setup-token</code></div>
+      <form id="auth-form" hidden>
+        <label class="field" data-field="token" hidden>初始化凭证<input id="auth-token" name="token" type="password" autocomplete="off" maxlength="256" spellcheck="false"></label>
+        <label class="field" data-field="name" hidden>你的称呼<input id="auth-name" name="name" autocomplete="nickname" maxlength="80" placeholder="方便好友认出你"></label>
+        <label class="field" data-field="email" hidden>登录邮箱<input id="auth-email" name="email" type="email" autocomplete="username" maxlength="254" inputmode="email" spellcheck="false" autocapitalize="none" placeholder="you@example.com"></label>
+        <label class="field" data-field="currentPassword" hidden>当前密码<input id="auth-currentPassword" name="currentPassword" type="password" autocomplete="current-password" maxlength="128"></label>
+        <label class="field" data-field="password" hidden><span id="password-label">密码</span><span class="password-wrap"><input id="auth-password" name="password" type="password" autocomplete="current-password" maxlength="128" aria-describedby="password-help"><button id="password-visibility" class="password-visibility" type="button" aria-label="显示密码" aria-pressed="false">显示</button></span><small id="password-help">至少 12 个字符，建议使用不重复的长密码。</small></label>
+        <label class="field" data-field="confirmPassword" hidden>确认密码<input id="auth-confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" maxlength="128"></label>
+        <p class="registration-note" id="registration-note" hidden>注册后需管理员批准，才能使用账号存储、协作和 AI。邮箱用于登录识别，管理员会核实你的身份。</p>
+        <button class="primary-button" id="auth-submit" type="submit">登录</button>
+      </form>
+      <div class="auth-switch" id="auth-switch" hidden><span id="switch-description">还没有账号？</span><button type="button" id="switch-button">注册账号</button></div>
+      <div class="auth-actions" id="auth-actions" hidden><a class="primary-button" id="auth-continue" href="/">进入工作台</a><a class="secondary-link" id="auth-login" href="/auth" hidden>重新登录</a></div>
+      <button class="retry-button" type="button" id="auth-retry" hidden>重新连接账号服务</button>
+      <p class="auth-progress" id="auth-progress" role="status" aria-live="polite"></p>
+      <p class="auth-footer">无需登录，也可以<a href="/">在本浏览器绘图</a>。</p>
+      <noscript><p class="auth-notice error">登录需要启用 JavaScript。请启用后刷新页面。</p></noscript>
+    </section>
+  </main>
+  <footer class="page-footer">Flowline 流线 · 给创作一个清晰的空间</footer>
+  <script type="module" src="/auth.js"></script>
+</body>
+</html>

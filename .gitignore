@@ -1,0 +1,30 @@
+node_modules/
+.DS_Store
+*.tgz
+*.log
+.openai/local/
+test-artifacts/
+
+.playwright-cli/
+output/
+
+.env
+.env.*
+!.env.example
+dist/server/
+dist/.openai/
+
+dist/vendor-yjs.js
+
+# Self-hosted private state and legacy deployment metadata
+data/
+backups/
+.openai/
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+
+# User-model encryption keys and backup sidecars
+model-config-key
+*.model-config-key

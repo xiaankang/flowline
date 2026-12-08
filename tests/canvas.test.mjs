@@ -1,0 +1,396 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { DiagramCanvas } from '../dist/canvas.js';
+import { SHAPES, createDiagram, createNode, createEdge, nodeAnchor, edgeGeometry, edgeAppearance, validateDiagram } from '../dist/model.js';
+
+function harness(t) {
+  const source = createNode('rect', 0, 100, { id: 'source' });
+  const target = createNode('rect', 400, 100, { id: 'target' });
+  const canvas = Object.create(DiagramCanvas.prototype);
+  Object.assign(canvas, { doc: { ...createDiagram('blank'), nodes: [source, target] }, selectedNodes: new Set([source.id]), selectedEdges: new Set(), viewport: { x: 0, y: 0, zoom: 1 }, tool: 'select', space: false, action: null, pendingConnection: null, lastClick: null, preferences: { hoverConnect: true, smartGuides: true, grid: true }, hover: null, hoverTimer: null, hoverFrame: null, guides: [], formatPainter: null, lastPointer: null, pointer: { x: 168, y: 132 }, markerId: 'test-arrow' });
+  const events = { changes: 0, edits: [], quick: [], painted: [], context: [] };
+  canvas.callbacks = { onChange: () => events.changes++, onEdit: item => events.edits.push(item), onQuickAdd: item => events.quick.push(item), onFormatPainted: item => events.painted.push(item), onContextMenu: item => events.context.push(item) };
+  let hit;
+  const nodeHit = id => ({ closest: selector => selector === '[data-node-id]' ? { getAttribute: () => id } : null, hasAttribute: () => false, getAttribute: () => null });
+  const portHit = (id, side) => ({ closest: selector => selector === '[data-port][data-owner]' ? hit : selector === '[data-node-id]' ? { getAttribute: () => id } : null, hasAttribute: key => key === 'data-port', getAttribute: key => key === 'data-owner' ? id : key === 'data-port' ? side : null });
+  hit = portHit(source.id, 'right');
+  canvas.svg = { style: {}, contains: target => !!target, focus() {}, setAttribute() {}, setPointerCapture() {}, releasePointerCapture() {}, querySelector: () => ({ setAttribute() {} }), getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 800 }) };
+  canvas.render = () => {};
+  const original = { document: globalThis.document, requestAnimationFrame: globalThis.requestAnimationFrame, cancelAnimationFrame: globalThis.cancelAnimationFrame };
+  globalThis.document = { hidden: false, querySelector: () => null, elementFromPoint: () => hit };
+  globalThis.requestAnimationFrame = () => 1;
+  globalThis.cancelAnimationFrame = () => {};
+  t.after(() => { canvas.cancelHover(false); for (const [key, value] of Object.entries(original)) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value; } });
+  const move = (extra = {}) => ({ pointerType: 'mouse', buttons: 0, pointerId: 1, clientX: 168, clientY: 132, ...extra });
+  const click = (extra = {}) => ({ ...move(), button: 0, target: hit, preventDefault() {}, timeStamp: 1000, ...extra });
+  return { canvas, source, target, events, move, click, leave: () => { hit = null; }, background: () => { hit = { closest: () => null, hasAttribute: () => false }; }, port: (id = source.id, side = 'right') => { hit = portHit(id, side); }, node: id => { hit = nodeHit(id); }, resize: id => { hit = { ...nodeHit(id), hasAttribute: key => key === 'data-resize', getAttribute: key => key === 'data-resize' ? id : null }; }, modal: () => { globalThis.document.querySelector = () => ({}); } };
+}
+
+test('hover creates one edge only after 700ms, preserves source selection, and never skips an already connected nearest node', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness(t), c = h.canvas;
+  c.doc.nodes.push(createNode('rect', 700, 100, { id: 'farther' }));
+  c.trackHover(h.move());
+  assert.equal(c.hover.candidate.nodeId, 'target');
+  assert.match(c.hoverMarkup(), /停留连接 · 点击立即连接/);
+  t.mock.timers.tick(699); assert.equal(c.doc.edges.length, 0);
+  t.mock.timers.tick(1); assert.equal(c.doc.edges.length, 1); assert.equal(h.events.changes, 1);
+  assert.deepEqual(c.getSelection().nodes, ['source']);
+  c.trackHover(h.move()); t.mock.timers.tick(1000); assert.equal(c.doc.edges.length, 1);
+  h.leave(); c.trackHover(h.move()); h.port(); c.trackHover(h.move()); t.mock.timers.tick(1000);
+  assert.equal(c.hover.candidate.nodeId, 'target'); assert.equal(c.doc.edges.length, 1);
+});
+
+test('leaving, modal appearance and document switch each cancel pending automatic connections', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness(t), c = h.canvas;
+  c.trackHover(h.move()); t.mock.timers.tick(300); h.leave(); c.trackHover(h.move()); t.mock.timers.tick(700);
+  assert.equal(c.doc.edges.length, 0);
+  h.port(); c.trackHover(h.move()); h.modal(); t.mock.timers.tick(700); assert.equal(c.doc.edges.length, 0);
+  globalThis.document.querySelector = () => null;
+  c.trackHover(h.move()); const previous = c.doc; c.setDocument(createDiagram('blank')); t.mock.timers.tick(700);
+  assert.equal(previous.edges.length, 0); assert.equal(c.doc.edges.length, 0);
+});
+
+test('hover disabled still previews and clicks connect; empty direction requests quick add without creating content', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness(t), c = h.canvas;
+  c.setPreferences({ hoverConnect: false }); c.trackHover(h.move());
+  assert.equal(c.hover.candidate.nodeId, 'target'); t.mock.timers.tick(1000); assert.equal(c.doc.edges.length, 0);
+  c.pointerDown(h.click()); c.pointerUp(h.click()); assert.equal(c.doc.edges.length, 1); assert.equal(h.events.changes, 1);
+  h.port('source', 'left'); c.pointerDown(h.click()); c.pointerUp(h.click());
+  assert.equal(h.events.quick.length, 1); assert.equal(h.events.quick[0].side, 'left'); assert.equal(c.doc.nodes.length, 2);
+});
+
+test('format painter copies style only and commits exactly once', t => {
+  const h = harness(t), c = h.canvas;
+  const before = { shape: h.target.shape, label: h.target.label, x: h.target.x, y: h.target.y, w: h.target.w, h: h.target.h };
+  c.setFormatPainter({ fill: '#abcdef', stroke: '#123456', textColor: '#223344', fontSize: 22, bold: true, shape: 'diamond', label: 'must not copy', x: 900 });
+  h.node('target'); c.pointerDown(h.click());
+  for (const [key, value] of Object.entries(before)) assert.equal(h.target[key], value);
+  assert.equal(h.target.fill, '#abcdef'); assert.equal(h.target.fontSize, 22); assert.equal(h.events.changes, 1); assert.equal(h.events.painted.length, 1); assert.equal(c.getFormatPainter(), null);
+  assert.doesNotThrow(() => validateDiagram(c.doc));
+});
+
+test('smart guides snap one gesture, Alt bypasses both snap systems, cancellation restores coordinates', t => {
+  const h = harness(t), c = h.canvas;
+  c.action = { type: 'drag', pointerId: 1, start: { x: 0, y: 0 }, origins: [{ id: 'source', x: 0, y: 100 }], moved: false };
+  c.pointerMove(h.move({ clientX: 398, clientY: 90 }));
+  assert.equal(h.source.x, 400); assert.ok(c.guides.some(g => g.axis === 'x'));
+  c.pointerMove(h.move({ clientX: 398, clientY: 91, altKey: true }));
+  assert.equal(h.source.x, 398); assert.equal(h.source.y, 191); assert.equal(c.guides.length, 0);
+  c.cancelAction(); assert.equal(h.source.x, 0); assert.equal(h.source.y, 100); assert.equal(h.events.changes, 0);
+});
+
+test('Shift click toggles selection only after release and tiny pointer movement remains a click', t => {
+  const h = harness(t), c = h.canvas; h.node('source');
+  c.pointerDown(h.click({ clientX: 0, clientY: 0, shiftKey: true }));
+  assert.deepEqual(c.getSelection().nodes, ['source']); assert.equal(c.action.type, 'drag');
+  c.pointerMove(h.move({ clientX: 2, clientY: 1, shiftKey: true }));
+  c.pointerUp(h.click({ clientX: 2, clientY: 1, shiftKey: true }));
+  assert.deepEqual(c.getSelection().nodes, []); assert.equal(h.events.changes, 0);
+  c.setSelection(['source']); h.node('target');
+  c.pointerDown(h.click({ shiftKey: true })); c.pointerUp(h.click({ shiftKey: false }));
+  assert.deepEqual(c.getSelection().nodes, ['source', 'target']); assert.equal(h.events.edits.length, 0);
+});
+
+test('Shift group drag locks the initial dominant axis until released, preserves spacing and commits once', t => {
+  const h = harness(t), c = h.canvas; h.source.y = 103; h.target.y = 116;
+  c.setSelection(['source', 'target']); h.node('source');
+  c.pointerDown(h.click({ clientX: 0, clientY: 0, shiftKey: true }));
+  c.pointerMove(h.move({ clientX: 18, clientY: 6, shiftKey: true }));
+  assert.equal(h.source.x, 20); assert.equal(h.source.y, 103); assert.equal(h.target.x, 420); assert.equal(h.target.y, 116);
+  c.pointerMove(h.move({ clientX: 25, clientY: 80, shiftKey: true, altKey: true }));
+  assert.equal(h.source.x, 25); assert.equal(h.source.y, 103, 'crossing the diagonal does not flip a locked drag');
+  c.pointerMove(h.move({ clientX: 25, clientY: 80, shiftKey: false, altKey: true }));
+  assert.equal(h.source.y, 183, 'releasing Shift restores free movement');
+  c.pointerMove(h.move({ clientX: 25, clientY: 85, shiftKey: true, altKey: true }));
+  assert.equal(h.source.x, 0); assert.equal(h.source.y, 188, 'a new Shift press can choose the other axis');
+  assert.equal(h.target.x - h.source.x, 400); assert.equal(h.target.y - h.source.y, 13);
+  assert.equal(h.events.changes, 0, 'pointer moves do not add history entries');
+  c.pointerUp(h.click({ clientX: 25, clientY: 85, shiftKey: true }));
+  c.pointerUp(h.click());
+  assert.equal(h.events.changes, 1); assert.deepEqual(c.getSelection().nodes, ['source', 'target']);
+});
+
+test('Shift constraints override perpendicular snapping and grid while Alt clears the sticky snap', t => {
+  const h = harness(t), c = h.canvas; h.source.y = 103; h.target.y = 108; h.node('source');
+  c.pointerDown(h.click({ clientX: 0, clientY: 0, shiftKey: true }));
+  c.pointerMove(h.move({ clientX: 392, clientY: 10, shiftKey: true }));
+  assert.equal(h.source.x, 400); assert.equal(h.source.y, 103); assert.ok(c.guides.every(guide => guide.axis === 'x'));
+  c.pointerMove(h.move({ clientX: 409, clientY: 20, shiftKey: true }));
+  assert.equal(h.source.x, 400, 'within the thirteen-pixel release area');
+  c.pointerMove(h.move({ clientX: 397, clientY: 15, shiftKey: true, altKey: true }));
+  assert.equal(h.source.x, 397); assert.equal(h.source.y, 103); assert.equal(c.guides.length, 0);
+  c.pointerMove(h.move({ clientX: 409, clientY: 20, shiftKey: true }));
+  assert.equal(h.source.x, 410, 'Alt removed the retained target, so normal grid movement resumes');
+  c.cancelAction(); assert.equal(h.source.x, 0); assert.equal(h.source.y, 103); assert.equal(h.events.changes, 0);
+});
+
+test('capture and release distances stay constant in screen pixels at different zoom levels', t => {
+  const h = harness(t), c = h.canvas; c.preferences.grid = false; h.node('source');
+  for (const zoom of [.25, 4]) {
+    c.viewport.zoom = zoom;
+    c.pointerDown(h.click({ clientX: 0, clientY: 0 }));
+    c.pointerMove(h.move({ clientX: 400 * zoom - 8, clientY: 0 }));
+    assert.equal(h.source.x, 400);
+    c.pointerMove(h.move({ clientX: 400 * zoom + 12, clientY: 0 }));
+    assert.equal(h.source.x, 400);
+    c.pointerMove(h.move({ clientX: 400 * zoom + 14, clientY: 0 }));
+    assert.notEqual(h.source.x, 400);
+    c.cancelAction(); assert.equal(h.source.x, 0);
+  }
+});
+
+test('cancel, read-only transition and a drag returning to its origin do not add undo entries', t => {
+  const h = harness(t), c = h.canvas; c.setSelection(['source', 'target']); h.node('source');
+  const begin = () => c.pointerDown(h.click({ clientX: 0, clientY: 0, shiftKey: true }));
+  begin(); c.pointerMove(h.move({ clientX: 100, clientY: 2, shiftKey: true, altKey: true }));
+  c.suspendInteractions();
+  assert.equal(h.source.x, 0); assert.equal(h.target.x, 400); assert.equal(c.action, null); assert.equal(c.guides.length, 0);
+  begin(); c.pointerMove(h.move({ clientX: 100, clientY: 2, shiftKey: true, altKey: true })); c.setReadOnly(true);
+  assert.equal(h.source.x, 0); assert.equal(h.target.x, 400); assert.equal(h.events.changes, 0);
+  c.setReadOnly(false); begin();
+  c.pointerMove(h.move({ clientX: 100, clientY: 2, shiftKey: true, altKey: true }));
+  c.pointerMove(h.move({ clientX: 0, clientY: 0, shiftKey: true, altKey: true })); c.pointerUp(h.click({ shiftKey: true }));
+  assert.equal(h.events.changes, 0); assert.deepEqual(c.getSelection().nodes, ['source', 'target']);
+});
+
+test('group movement at world bounds preserves relative positions instead of compressing the group', t => {
+  const h = harness(t), c = h.canvas; h.source.x = 99900; h.target.x = 99980;
+  c.setSelection(['source', 'target']); h.node('source');
+  c.pointerDown(h.click({ clientX: 0, clientY: 0 })); c.pointerMove(h.move({ clientX: 200, clientY: 0, altKey: true }));
+  assert.equal(h.source.x, 99920); assert.equal(h.target.x, 100000);
+  c.pointerUp(h.click()); assert.equal(h.events.changes, 1);
+});
+
+test('alignment lines, endpoints and passive feedback retain screen size and stay inside the viewport', t => {
+  const h = harness(t), c = h.canvas;
+  c.action = { type: 'drag', moved: true, axisLock: 'x' };
+  c.guides = [{ axis: 'x', value: 400, from: 80, to: 220 }];
+  c.pointer = { x: 100000, y: 100000 };
+  for (const zoom of [.25, 4]) {
+    c.viewport.zoom = zoom;
+    const svg = c.alignmentMarkup();
+    assert.ok(svg.includes(`stroke-width="${1.5 / zoom}"`));
+    assert.ok(svg.includes(`r="${2.5 / zoom}"`));
+    assert.ok(svg.includes(`scale(${1 / zoom})`));
+    assert.match(svg, /已对齐 · 水平移动/); assert.match(svg, /pointer-events="none"/);
+    const position = svg.match(/data-drag-feedback="true" transform="translate\(([^,]+),([^\)]+)\)/);
+    assert.ok(Number(position[1]) * zoom >= 12 && Number(position[1]) * zoom < 900);
+    assert.equal(Number(position[2]) * zoom, 764);
+  }
+  c.action = null; c.guides = []; assert.equal(c.alignmentMarkup(), '');
+});
+
+test('context menu retains multiselection and manual double click remains single edit', t => {
+  const h = harness(t), c = h.canvas;
+  c.setSelection(['source', 'target']); h.node('target'); c.contextMenu(h.click());
+  assert.deepEqual(h.events.context[0].selection.nodes, ['source', 'target']);
+  c.completeClick({ type: 'node', id: 'target' }, { timeStamp: 1000, clientX: 400, clientY: 100 });
+  c.completeClick({ type: 'node', id: 'target' }, { timeStamp: 1100, clientX: 400, clientY: 100 });
+  assert.equal(h.events.edits.length, 1);
+});
+
+
+test('editing focus and overlay menus prevent hover from starting or completing', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness(t), c = h.canvas;
+  globalThis.document.activeElement = { closest: () => ({}) };
+  c.trackHover(h.move()); assert.equal(c.hover, null);
+  globalThis.document.activeElement = null; c.trackHover(h.move());
+  assert.ok(c.hover);
+  globalThis.document.activeElement = { closest: () => ({}) };
+  t.mock.timers.tick(700); assert.equal(c.doc.edges.length, 0); assert.equal(c.hover, null);
+  globalThis.document.activeElement = null;
+  globalThis.document.querySelector = selector => selector.includes('.floating-menu') ? {} : null;
+  c.trackHover(h.move()); assert.equal(c.hover, null);
+});
+
+test('straight styled edges render both colored markers and retain their line width when selected', t => {
+  const h = harness(t), c = h.canvas;
+  const edge = createEdge(h.source.id, h.target.id, { route: 'straight', sourceSide: 'right', targetSide: 'left', color: '#b64d79', style: 'dashdot', lineWidth: 4, startArrow: 'diamond', endArrow: 'open' });
+  c.doc.edges = [edge];
+  const markup = () => { DiagramCanvas.prototype.render.call(c); return c.svg.innerHTML; };
+  let svg = markup();
+  assert.ok(svg.includes(`d="${edgeGeometry(edge, c.doc.nodes).d}"`));
+  assert.match(svg, /marker-start="url\(#test-arrow-edge-0-start\)"/);
+  assert.match(svg, /marker-end="url\(#test-arrow-edge-0-end\)"/);
+  for (const side of ['start', 'end']) {
+    const marker = svg.match(new RegExp(`<marker[^>]*id="test-arrow-edge-0-${side}"[\\s\\S]*?<\\/marker>`));
+    assert.ok(marker); assert.match(marker[0], /#b64d79/); assert.ok(!marker[0].includes('context-stroke'));
+  }
+  const appearance = edgeAppearance(edge, 'flow');
+  assert.ok(svg.includes(`stroke-dasharray="${Array.isArray(appearance.dashArray) ? appearance.dashArray.join(' ') : appearance.dashArray}"`));
+  assert.match(svg, /data-edge-line="true"[^>]*stroke-width="4"/);
+  c.selectedEdges.add(edge.id); svg = markup();
+  assert.match(svg, /data-edge-line="true"[^>]*stroke="#6366f1"[^>]*stroke-width="5"/);
+  assert.ok(!svg.includes('#b64d79'));
+});
+
+test('mind edges respect automatic no-arrow defaults and explicit two-ended arrows', t => {
+  const h = harness(t), c = h.canvas; c.doc.kind = 'mind';
+  const edge = createEdge(h.source.id, h.target.id, { route: 'curve', startArrow: 'auto', endArrow: 'auto' });
+  c.doc.edges = [edge]; DiagramCanvas.prototype.render.call(c);
+  assert.ok(!c.svg.innerHTML.includes('marker-start=')); assert.ok(!c.svg.innerHTML.includes('marker-end='));
+  Object.assign(edge, { startArrow: 'circle', endArrow: 'triangle', style: 'dotted', lineWidth: 3 });
+  DiagramCanvas.prototype.render.call(c);
+  assert.match(c.svg.innerHTML, /marker-start="url\(#test-arrow-edge-0-start\)"/);
+  assert.match(c.svg.innerHTML, /marker-end="url\(#test-arrow-edge-0-end\)"/);
+});
+
+test('all registered shapes can be dropped and commit exactly once with a valid independent node', t => {
+  const h = harness(t), c = h.canvas;
+  for (const shape of SHAPES) {
+    const count = c.doc.nodes.length, changes = h.events.changes;
+    c.drop({ dataTransfer: { getData: () => shape }, clientX: 500, clientY: 400, preventDefault() {} });
+    assert.equal(c.doc.nodes.length, count + 1); assert.equal(c.doc.nodes.at(-1).shape, shape);
+    assert.deepEqual(c.getSelection().nodes, [c.doc.nodes.at(-1).id]); assert.equal(h.events.changes, changes + 1);
+    assert.doesNotThrow(() => validateDiagram(c.doc));
+  }
+  const count = c.doc.nodes.length;
+  c.drop({ dataTransfer: { getData: () => '<script>' }, clientX: 0, clientY: 0, preventDefault() {} });
+  assert.equal(c.doc.nodes.length, count);
+});
+
+test('canvas ports, nearest-side hit testing and previews share the actual shape anchors', t => {
+  const h = harness(t), c = h.canvas;
+  const node = SHAPES.map(shape => createNode(shape, 100, 100, { id: 'shaped', w: 200, h: 120 })).find(node => {
+    const left = nodeAnchor(node, 'left'); return left.x !== node.x || left.y !== node.y + node.h / 2;
+  });
+  assert.ok(node, 'At least one nonrectangular shape must have a contour anchor');
+  c.doc.nodes = [node, h.target]; c.selectedNodes = new Set([node.id]);
+  DiagramCanvas.prototype.render.call(c);
+  const anchor = nodeAnchor(node, 'left');
+  assert.ok(c.svg.innerHTML.includes(`data-port="left" data-owner="${node.id}" cx="${anchor.x - node.x}" cy="${anchor.y - node.y}"`));
+  assert.equal(c.nearestSide(node, anchor), 'left');
+  c.pointer = { x: -100, y: anchor.y }; c.setConnectionDefaults({ route: 'straight', startArrow: 'open', endArrow: 'circle' });
+  const preview = c.connectionPreview({ nodeId: node.id, side: 'left' });
+  const pathNumbers = preview.geometry.d.match(/[-+]?(?:\d*\.\d+|\d+)(?:e[-+]?\d+)?/gi).map(Number);
+  assert.ok(Math.abs(pathNumbers[0] - anchor.x) < .001); assert.ok(Math.abs(pathNumbers[1] - anchor.y) < .001);
+  c.pendingConnection = { nodeId: node.id, side: 'left' }; DiagramCanvas.prototype.render.call(c);
+  assert.ok(c.svg.innerHTML.includes(`data-connection-preview="true" d="${preview.geometry.d}"`));
+  assert.match(c.svg.innerHTML, /marker-start="url\(#test-arrow-preview-start\)"/);
+});
+
+test('connection presets affect manual and hover links without allowing endpoint overrides or duplicate undo', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const h = harness(t), c = h.canvas;
+  const preset = { route: 'straight', style: 'dotted', color: '#123456', lineWidth: 5, startArrow: 'diamond', endArrow: 'open', source: 'wrong', sourceSide: 'top', targetSide: 'bottom', id: 'wrong' };
+  c.setConnectionDefaults(preset); const snapshot = c.getConnectionDefaults(); snapshot.route = 'curve';
+  assert.equal(c.getConnectionDefaults().route, 'straight'); assert.equal(c.getConnectionDefaults().source, undefined);
+  c.trackHover(h.move()); assert.match(c.hoverMarkup(), /marker-start="url\(#test-arrow-preview-start\)"/);
+  t.mock.timers.tick(700); assert.equal(h.events.changes, 1); assert.equal(c.doc.edges.length, 1);
+  let edge = c.doc.edges[0];
+  for (const key of ['route', 'style', 'color', 'lineWidth', 'startArrow', 'endArrow']) assert.equal(edge[key], preset[key]);
+  assert.equal(edge.source, h.source.id); assert.equal(edge.sourceSide, 'right'); assert.equal(edge.targetSide, 'left'); assert.notEqual(edge.id, 'wrong');
+  t.mock.timers.tick(1400); assert.equal(h.events.changes, 1);
+  c.cancelHover(); c.doc.edges = []; c.finishConnection(h.target.id, 'left', h.source.id, 'right');
+  edge = c.doc.edges[0]; assert.equal(edge.source, h.target.id); assert.equal(edge.sourceSide, 'left'); assert.equal(edge.route, 'straight'); assert.equal(h.events.changes, 2);
+  c.setConnectionDefaults(null); c.doc.kind = 'mind'; assert.equal(c.getConnectionDefaults().route, 'curve');
+  c.doc.kind = 'flow'; assert.equal(c.getConnectionDefaults().route, 'orthogonal');
+});
+
+test('changing a connection preset cancels an unfinished drag without committing it', t => {
+  const h = harness(t), c = h.canvas;
+  c.action = { type: 'drag', pointerId: 1, origins: [{ id: h.source.id, x: h.source.x, y: h.source.y }], moved: true };
+  h.source.x += 200;
+  c.setConnectionDefaults({ route: 'straight' });
+  assert.equal(h.source.x, 0); assert.equal(c.action, null); assert.equal(h.events.changes, 0);
+});
+
+test('container backdrops render below edges and children, and an inner marquee selects only child shapes', t => {
+  const h = harness(t), c = h.canvas;
+  const backdrop = createNode('swimlane-h', -50, 0, { id: 'backdrop', w: 700, h: 400, label: '分区' });
+  c.doc.nodes.push(backdrop); c.doc.edges = [createEdge(h.source.id, h.target.id)];
+  c.selectedNodes = new Set([backdrop.id]); DiagramCanvas.prototype.render.call(c);
+  assert.ok(c.svg.innerHTML.indexOf('data-node-id="backdrop"') < c.svg.innerHTML.indexOf('data-edge-id='));
+  assert.ok(c.svg.innerHTML.indexOf('data-edge-id=') < c.svg.innerHTML.indexOf('data-node-id="source"'));
+  assert.ok(c.svg.innerHTML.indexOf('canvas-container-controls') > c.svg.innerHTML.indexOf('data-node-id="source"'));
+  h.background(); c.pointerDown(h.click({ clientX: -10, clientY: 80 }));
+  c.pointerMove(h.move({ clientX: 180, clientY: 180 })); c.pointerUp(h.click({ clientX: 180, clientY: 180 }));
+  assert.deepEqual(c.getSelection().nodes, [h.source.id]); assert.equal(h.events.changes, 0);
+});
+
+test('all backdrop bodies let pointer events through while only their title and border are hit areas', t => {
+  const h = harness(t), c = h.canvas;
+  for (const shape of ['container', 'swimlane-h', 'swimlane-v']) {
+    const backdrop = createNode(shape, 0, 0, { id: 'backdrop', w: 700, h: 400 });
+    c.doc.nodes = [backdrop, h.source]; c.selectedNodes = new Set([backdrop.id]);
+    DiagramCanvas.prototype.render.call(c);
+    const body = c.svg.innerHTML.match(/<rect\b[^>]*data-container-body="true"[^>]*>/)?.[0];
+    const border = c.svg.innerHTML.match(/<rect\b[^>]*data-container-hit="border"[^>]*>/)?.[0];
+    const title = c.svg.innerHTML.match(/<rect\b[^>]*data-container-hit="title"[^>]*>/)?.[0];
+    assert.match(body, /pointer-events="none"/);
+    assert.match(border, /fill="none"/); assert.match(border, /pointer-events="stroke"/);
+    assert.match(title, /pointer-events="all"/);
+    assert.ok(title.includes(shape === 'swimlane-v' ? 'width="48" height="400"' : 'width="700" height="40"'));
+    assert.equal((c.svg.innerHTML.match(/data-container-hit=/g) || []).length, 2);
+    assert.match(c.svg.innerHTML, /canvas-container-controls[^>]*pointer-events="none"/);
+  }
+});
+
+test('container title drag and resizing affect only the backdrop with one completion or full rollback', t => {
+  const h = harness(t), c = h.canvas;
+  const backdrop = createNode('container', -50, 0, { id: 'backdrop', w: 700, h: 400 }); c.doc.nodes.push(backdrop);
+  const child = { x: h.source.x, y: h.source.y, w: h.source.w, h: h.source.h };
+  h.node(backdrop.id); c.pointerDown(h.click({ clientX: 20, clientY: 15 }));
+  c.pointerMove(h.move({ clientX: 70, clientY: 45, altKey: true })); c.pointerUp(h.click({ clientX: 70, clientY: 45 }));
+  assert.equal(backdrop.x, 0); assert.equal(backdrop.y, 30); assert.equal(h.events.changes, 1);
+  assert.deepEqual({ x: h.source.x, y: h.source.y, w: h.source.w, h: h.source.h }, child);
+  h.resize(backdrop.id); c.pointerDown(h.click({ clientX: 700, clientY: 430 }));
+  c.pointerMove(h.move({ clientX: 800, clientY: 480 })); assert.equal(backdrop.w, 800); c.cancelAction();
+  assert.equal(backdrop.w, 700); assert.equal(backdrop.h, 400); assert.equal(h.events.changes, 1);
+  c.pointerDown(h.click({ clientX: 700, clientY: 430 })); c.pointerMove(h.move({ clientX: 800, clientY: 480 })); c.pointerUp(h.click({ clientX: 800, clientY: 480 }));
+  assert.equal(backdrop.w, 800); assert.equal(backdrop.h, 450); assert.equal(h.events.changes, 2);
+  assert.deepEqual({ x: h.source.x, y: h.source.y, w: h.source.w, h: h.source.h }, child);
+});
+
+test('viewer mode cancels active edits and prevents drag, resize, port connection, hover, drop and keyboard movement',t=>{
+  t.mock.timers.enable({apis:['setTimeout']});
+  const h=harness(t),c=h.canvas, original=JSON.stringify(c.doc);
+  c.action={type:'drag',pointerId:1,origins:[{id:'source',x:0,y:100}]};h.source.x=20;
+  c.setReadOnly(true);assert.equal(h.source.x,0);assert.equal(c.action,null);
+  h.node('source');c.pointerDown(h.click());c.pointerMove(h.move({clientX:500,clientY:400}));c.pointerUp(h.click());
+  h.resize('source');c.pointerDown(h.click());c.pointerMove(h.move({clientX:500,clientY:400}));c.pointerUp(h.click());
+  h.port();c.pointerDown(h.click());c.pointerUp(h.click());c.trackHover(h.move());t.mock.timers.tick(1000);
+  c.moveSelection(50,50);c.drop({...h.click(),dataTransfer:{getData:()=> 'diamond'}});c.setFormatPainter({fill:'#abcdef'});
+  assert.equal(JSON.stringify(c.doc),original);assert.equal(h.events.changes,0);assert.equal(c.getFormatPainter(),null);assert.equal(c.hover,null);
+  h.background();c.pointerDown(h.click());assert.equal(c.action.type,'pan');c.cancelAction();
+  c.setReadOnly(false);c.moveSelection(10,0);assert.equal(h.source.x,10);assert.equal(h.events.changes,1);
+});
+
+test('folding removes hidden descendants from rendering, fit and selection without changing document or undo', t => {
+  const h = harness(t), c = h.canvas;
+  c.doc.kind = 'mind'; c.doc.edges.push(createEdge('source', 'target'));
+  const before = JSON.stringify(c.doc), changed = [];
+  c.callbacks.onFoldChange = ids => changed.push(ids);
+  c.setSelection(['target']); c.toggleBranch('source');
+  assert.deepEqual(c.getSelection(), { nodes: [], edges: [] }); assert.deepEqual(changed, [['source']]);
+  DiagramCanvas.prototype.render.call(c);
+  assert.match(c.svg.innerHTML, /data-node-id="source"/); assert.doesNotMatch(c.svg.innerHTML, /data-node-id="target"/);
+  assert.match(c.svg.innerHTML, /aria-expanded="false"/); assert.doesNotMatch(c.svg.innerHTML, /class="canvas-edge"/);
+  c.setSelection(['source', 'target'], c.doc.edges.map(edge => edge.id)); assert.deepEqual(c.getSelection(), { nodes: ['source'], edges: [] });
+  c.fit(); assert.equal(c.viewport.x + (h.source.x + h.source.w / 2) * c.viewport.zoom, 500);
+  assert.equal(JSON.stringify(c.doc), before); assert.equal(h.events.changes, 0);
+});
+
+test('marquee, hover connection and smart snapping ignore folded nodes', t => {
+  const h = harness(t), c = h.canvas;
+  c.doc.kind = 'mind'; const root = createNode('rect', 400, -300, { id: 'root' });
+  c.doc.nodes.push(root); c.doc.edges.push(createEdge('root', 'target')); c.setCollapsed(['root']);
+  c.trackHover(h.move()); assert.equal(c.hover.candidate, null);
+  c.action = { type: 'marquee', pointerId: 1, start: { x: 350, y: 50 }, initialNodes: [], originalSelection: { nodes: [], edges: [] } };
+  c.pointerMove(h.move({ clientX: 650, clientY: 250 })); assert.deepEqual([...c.selectedNodes], []); c.cancelAction();
+  c.preferences.grid = false; c.action = { type: 'drag', pointerId: 1, start: { x: 0, y: 0 }, origins: [{ id: 'source', x: 0, y: 100 }], moved: false };
+  root.x = -500; c.pointerMove(h.move({ clientX: 398, clientY: 0 })); assert.equal(h.source.x, 398); assert.equal(c.guides.length, 0);
+});
+
+test('viewer search reveals collapsed ancestors and selects a connector without edits', t => {
+  const h = harness(t), c = h.canvas;
+  c.doc.kind = 'mind'; c.doc.edges.push(createEdge('source', 'target', { id: 'branch' })); c.setCollapsed(['source']); c.setReadOnly(true);
+  const before = JSON.stringify(c.doc); assert.equal(c.focusElements({ edges: ['branch'] }), true);
+  assert.deepEqual(c.getCollapsed(), []); assert.deepEqual(c.getSelection(), { nodes: [], edges: ['branch'] });
+  assert.equal(JSON.stringify(c.doc), before); assert.equal(h.events.changes, 0);
+  assert.equal(c.toggleBranch('source'), true); assert.deepEqual(c.getCollapsed(), ['source']);
+});

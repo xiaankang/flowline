@@ -1,0 +1,54 @@
+.model-settings-dialog { width: min(700px, calc(100vw - 32px)); }
+.model-settings-dialog #modal-content { max-height: calc(100dvh - 48px); display: flex; flex-direction: column; }
+.model-settings-dialog .modal-header { flex: 0 0 auto; }
+.model-settings-panel { min-height: 0; overflow-y: auto; }
+.model-settings-body { padding: 24px 28px 8px; }
+.model-intro { display: flex; gap: 13px; padding: 17px; background: #f3f4ff; border: 1px solid #e4e6ff; border-radius: 12px; margin-bottom: 22px; }
+.model-intro-symbol { color: #6064db; font-size: 25px; line-height: 1.2; }
+.model-intro h3 { font-size: 16px; margin: 0 0 6px; }
+.model-intro p, .model-default-info p { font-size: 13px; line-height: 1.7; color: #69758c; margin: 0; }
+.model-mode { border: 0; padding: 0; margin: 0 0 22px; display: flex; flex-wrap: wrap; gap: 10px; }
+.model-mode legend { font-size: 13px; color: #69758c; margin-bottom: 10px; }
+.model-mode label { flex: 1 1 230px; display: flex; align-items: center; gap: 9px; padding: 13px; border: 1px solid #e0e4ef; border-radius: 10px; cursor: pointer; }
+.model-mode label:has(input:checked) { border-color: #7579e6; background: #f7f7ff; }
+.model-mode input { accent-color: #5d62d7; }
+.model-mode strong { display: block; font-size: 14px; }
+.model-mode small { display: block; margin-top: 5px; font-size: 12px; color: #7c879b; }
+.model-mode .model-help { flex-basis: 100%; margin: 0; }
+.model-fields { display: grid; gap: 18px; }
+.model-field { display: grid; gap: 8px; font-size: 14px; font-weight: 550; }
+.model-field input { width: 100%; min-width: 0; padding: 11px 12px; border: 1px solid #dce1ec; border-radius: 8px; color: #25324b; background: #fff; font: inherit; font-weight: 400; }
+.model-field input:focus { outline: 2px solid #c3c5fa; border-color: #7277df; }
+.model-field input:disabled { color: #7a8396; background: #f7f8fb; }
+.model-field span, .model-help { color: #7b869c; font-size: 12px; font-weight: 400; line-height: 1.7; }
+.model-help { margin: 14px 0; }
+.model-default-info { border: 1px solid #e5e9f2; padding: 17px; border-radius: 10px; }
+.model-default-info strong { display: block; font-size: 14px; margin-bottom: 8px; }
+.model-test-row { display: flex; align-items: center; gap: 14px; padding: 15px 0 18px; }
+.model-test-row .button { flex-shrink: 0; }
+.model-test-row p { margin: 0; color: #7b869c; font-size: 12px; line-height: 1.7; }
+.model-message { padding: 13px 15px; margin-bottom: 16px; border: 1px solid #cfe7df; border-radius: 9px; background: #f0faf6; color: #306e5b; font-size: 13px; line-height: 1.7; overflow-wrap: anywhere; }
+.model-warning { color: #8a642b; border-color: #eadbbd; background: #fffaf0; }
+.model-message p { margin: 0 0 12px; }
+.model-message > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.model-remove-row { border-top: 1px solid #edf0f5; padding-top: 12px; }
+.model-remove-row .model-message { margin-top: 12px; }
+.model-danger-link { color: #b65e65; background: transparent; }
+.model-settings-footer { padding: 16px 28px 22px; background: #fafbfe; border-top: 1px solid #e9edf5; }
+.model-settings-footer p { font-size: 12px; color: #8691a5; line-height: 1.7; margin: 0 0 13px; }
+.model-settings-footer > div { display: flex; gap: 10px; justify-content: flex-end; flex-wrap: wrap; }
+.ai-config-notice { border: 1px solid #dedff8; background: #f6f6ff; border-radius: 10px; padding: 15px; margin: 14px 0; }
+.ai-config-notice strong { font-size: 14px; color: #4e54a7; }
+.ai-config-notice p { font-size: 12px; line-height: 1.7; color: #7a819c; margin: 8px 0 13px; }
+.ai-model-settings-entry { border: 0; background: transparent; color: #666bd2; font: inherit; font-size: 12px; cursor: pointer; padding: 8px 0; margin-left: auto; display: block; }
+.ai-model-settings-entry:focus-visible { outline: 2px solid #a4a8ed; outline-offset: 3px; }
+.account-model-settings { margin-top: 15px; }
+@media (max-width: 600px) {
+  .model-settings-dialog { width: calc(100vw - 20px); }
+  .model-settings-dialog #modal-content { max-height: calc(100dvh - 24px); }
+  .model-settings-body { padding: 19px 18px 6px; }
+  .model-settings-footer { padding: 15px 18px 18px; }
+  .model-test-row { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .model-settings-footer > div { display: grid; grid-template-columns: 1fr; }
+  .model-settings-footer .button { justify-content: center; width: 100%; }
+}

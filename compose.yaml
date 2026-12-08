@@ -1,0 +1,38 @@
+name: flowline-local
+services:
+  app:
+    build: .
+    image: flowline-local:latest
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${FLOWLINE_PORT:-4173}:4173"
+    env_file:
+      - path: .env.local
+        required: false
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 4173
+      FLOWLINE_PUBLIC_ORIGIN: "${FLOWLINE_PUBLIC_ORIGIN:-http://localhost:${FLOWLINE_PORT:-4173}}"
+      FLOWLINE_DATA_DIR: /app/data
+    volumes:
+      - flowline-data:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 768m
+    cpus: 2
+    stop_grace_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  flowline-data:

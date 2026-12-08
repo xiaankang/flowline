@@ -1,0 +1,685 @@
+import { SHAPES, nodeMarkup, nodeAnchor, isContainerShape, edgeGeometry, edgeAppearance, edgeMarkerMarkup, diagramBounds, createEdge, createNode } from './model.js';
+import { findDirectionalNeighbor, smartSnap } from './interactions.js';
+import { branchIndex, branchVisibility, revealBranches } from './diagram-navigation-model.js';
+
+const NS = 'http://www.w3.org/2000/svg';
+const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const isInput = (target) => target instanceof Element && !!target.closest('input,textarea,select,[contenteditable="true"],[role="dialog"]');
+const SIDES = ['top', 'right', 'bottom', 'left'];
+const anchors = node => Object.fromEntries(SIDES.map(side => [side, nodeAnchor(node, side)]));
+
+export class DiagramCanvas {
+  constructor(container, callbacks = {}) {
+    this.container = container;
+    this.callbacks = callbacks;
+    this.doc = { nodes: [], edges: [], kind: 'flow' };
+    this.selectedNodes = new Set();
+    this.selectedEdges = new Set();
+    this.collapsedNodes = new Set();
+    this.viewport = { x: 0, y: 0, zoom: 1 };
+    this.tool = 'select';
+    this.space = false;
+    this.action = null;
+    this.pendingConnection = null;
+    this.connectionDefaults = {};
+    this.lastClick = null;
+    this.preferences = { hoverConnect: true, smartGuides: true, grid: true };
+    this.hover = null;
+    this.hoverTimer = null;
+    this.hoverFrame = null;
+    this.guides = [];
+    this.formatPainter = null;
+    this.lastPointer = null;
+    this.pointer = { x: 0, y: 0 };
+    this.listeners = [];
+    this.markerId = `flow-arrow-${Math.random().toString(36).slice(2)}`;
+    this.svg = document.createElementNS(NS, 'svg');
+    this.svg.setAttribute('class', 'diagram-canvas');
+    this.svg.setAttribute('role', 'application');
+    this.svg.setAttribute('aria-label', '绘图画布，可拖动图形、连接节点和缩放');
+    this.svg.setAttribute('tabindex', '0');
+    this.svg.setAttribute('data-keyboard-focus', 'false');
+    this.svg.setAttribute('data-input-modality', 'pointer');
+    this.svg.style.cssText = 'display:block;width:100%;height:100%;min-height:200px;touch-action:none;outline-offset:-3px;user-select:none;';
+    container.append(this.svg);
+    this.listen(this.svg, 'pointerdown', (event) => this.pointerDown(event));
+    this.listen(this.svg, 'pointermove', (event) => this.pointerMove(event));
+    this.listen(this.svg, 'pointerup', (event) => this.pointerUp(event));
+    this.listen(this.svg, 'pointercancel', (event) => { if (this.action?.pointerId === event.pointerId) this.cancelAction(); });
+    this.listen(this.svg, 'lostpointercapture', (event) => { if (this.action?.pointerId === event.pointerId) this.cancelAction(); });
+    this.listen(this.svg, 'wheel', (event) => this.wheel(event), { passive: false });
+    this.listen(this.svg, 'contextmenu', (event) => this.contextMenu(event));
+    this.listen(this.svg, 'keydown', (event) => {
+      const toggle = event.target.closest('[data-fold-node]');
+      if (!toggle || event.isComposing || !['Enter', ' '].includes(event.key)) return;
+      event.preventDefault(); event.stopPropagation();
+      const id = toggle.getAttribute('data-fold-node'); this.toggleBranch(id);
+      [...this.svg.querySelectorAll('[data-fold-node]')].find(button => button.getAttribute('data-fold-node') === id)?.focus();
+    });
+    this.listen(window, 'pointermove', (event) => this.trackHover(event));
+    this.listen(window, 'pointerout', (event) => { if (!event.relatedTarget) this.cancelHover(); });
+    this.listen(window, 'pointerdown', (event) => { if (!this.svg.contains(event.target)) this.cancelHover(); }, true);
+    this.listen(window, 'focusin', (event) => { if (!this.svg.contains(event.target)) this.cancelHover(); });
+    this.listen(document, 'visibilitychange', () => { if (document.hidden) this.suspendInteractions(); });
+    this.listen(this.svg, 'dragover', (event) => { if (event.dataTransfer?.types.includes('application/x-flowline-shape')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } });
+    this.listen(this.svg, 'drop', (event) => this.drop(event));
+    this.listen(window, 'keydown', (event) => {
+      if (event.code === 'Tab') { this.svg.setAttribute('data-keyboard-focus', 'true'); this.svg.setAttribute('data-input-modality', 'keyboard'); }
+      if (event.code === 'Escape') {
+        this.suspendInteractions();
+        if (this.formatPainter) { this.setFormatPainter(null); this.callbacks.onFormatPainted?.({ cancelled: true }); }
+      }
+      if (isInput(event.target)) return;
+      if (event.code === 'Space') { event.preventDefault(); this.cancelHover(); this.space = true; this.updateCursor(); }
+    });
+    this.listen(window, 'keyup', (event) => { if (event.code === 'Space') { this.space = false; this.updateCursor(); } });
+    this.listen(window, 'blur', () => { this.space = false; this.suspendInteractions(); this.updateCursor(); });
+    this.observer = new ResizeObserver(() => this.render());
+    this.observer.observe(container);
+    this.render();
+  }
+
+  listen(target, type, handler, options) {
+    target.addEventListener(type, handler, options);
+    this.listeners.push(() => target.removeEventListener(type, handler, options));
+  }
+
+  setDocument(doc, { fit = false } = {}) {
+    this.suspendInteractions();
+    if (this.formatPainter) { this.formatPainter = null; this.callbacks.onFormatPainted?.({ cancelled: true }); }
+    if (this.doc.id !== doc.id) this.collapsedNodes = new Set();
+    this.doc = doc;
+    this.pendingConnection = null;
+    this.lastClick = null;
+    const visible = this.getVisibleDocument();
+    this.selectedNodes = new Set([...this.selectedNodes].filter((id) => visible.nodes.some((node) => node.id === id)));
+    this.selectedEdges = new Set([...this.selectedEdges].filter((id) => visible.edges.some((edge) => edge.id === id)));
+    if (fit) this.fit(); else this.render();
+    this.callbacks.onSelection?.(this.getSelection());
+  }
+
+  setReadOnly(value) {const next=!!value;if(this.readOnly===next)return;this.suspendInteractions();this.readOnly=next;if(next)this.formatPainter=null;this.render();}
+  getVisibleDocument() { const view = branchVisibility(this.doc, this.collapsedNodes); return { ...this.doc, nodes: view.nodes, edges: view.edges }; }
+  getCollapsed() { return [...(this.collapsedNodes || [])]; }
+  setCollapsed(ids = [], { notify = false } = {}) {
+    this.suspendInteractions();
+    const view = branchVisibility(this.doc, ids);
+    this.collapsedNodes = view.folded;
+    const previous = JSON.stringify(this.getSelection());
+    this.selectedNodes = new Set([...this.selectedNodes].filter(id => !view.hidden.has(id)));
+    this.selectedEdges = new Set([...this.selectedEdges].filter(id => view.edges.some(edge => edge.id === id)));
+    this.render();
+    if (previous !== JSON.stringify(this.getSelection())) this.callbacks.onSelection?.(this.getSelection());
+    if (notify) this.callbacks.onFoldChange?.(this.getCollapsed());
+  }
+  toggleBranch(id) {
+    const index = branchIndex(this.doc);
+    if (!index.valid || !index.descendants.get(id)) return false;
+    const next = new Set(this.collapsedNodes || []);
+    if (next.has(id)) next.delete(id); else next.add(id);
+    this.setCollapsed(next, { notify: true }); return true;
+  }
+  focusElements({ nodes = [], edges = [] } = {}) {
+    this.suspendInteractions();
+    const edgeSet = new Set(edges), nodeSet = new Set(nodes);
+    for (const edge of this.doc.edges) if (edgeSet.has(edge.id)) { nodeSet.add(edge.source); nodeSet.add(edge.target); }
+    const next = revealBranches(this.doc, this.collapsedNodes, nodeSet);
+    this.setCollapsed(next, { notify: true });
+    const targets = this.doc.nodes.filter(node => nodeSet.has(node.id));
+    if (!targets.length) return false;
+    const bounds = diagramBounds(targets, 70), rect = this.svg.getBoundingClientRect();
+    const zoom = Math.max(.2, Math.min(1, rect.width / bounds.width, rect.height / bounds.height));
+    this.viewport = { x: (rect.width - bounds.width * zoom) / 2 - bounds.x * zoom, y: (rect.height - bounds.height * zoom) / 2 - bounds.y * zoom, zoom };
+    this.setSelection(nodes, edges); this.callbacks.onViewport?.(this.getViewport()); return true;
+  }
+  getSelection() { return { nodes: [...this.selectedNodes], edges: [...this.selectedEdges] }; }
+  setSelection(nodeIds = [], edgeIds = []) {
+    this.cancelHover(false);
+    const visible = this.getVisibleDocument();
+    this.selectedNodes = new Set(nodeIds.filter((id) => visible.nodes.some((node) => node.id === id)));
+    this.selectedEdges = new Set(edgeIds.filter((id) => visible.edges.some((edge) => edge.id === id)));
+    this.render();
+    this.callbacks.onSelection?.(this.getSelection());
+  }
+  getTool() { return this.tool; }
+  setConnectionDefaults(style = {}) {
+    this.suspendInteractions();
+    const next = {};
+    if (['solid', 'dashed', 'dotted', 'dashdot'].includes(style?.style)) next.style = style.style;
+    if (['orthogonal', 'curve', 'straight'].includes(style?.route)) next.route = style.route;
+    if (Number.isFinite(style?.lineWidth) && style.lineWidth >= 1 && style.lineWidth <= 8) next.lineWidth = style.lineWidth;
+    for (const key of ['startArrow', 'endArrow']) if (['auto', 'none', 'arrow', 'open', 'triangle', 'diamond', 'circle'].includes(style?.[key])) next[key] = style[key];
+    if (typeof style?.color === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(style.color)) next.color = style.color;
+    this.connectionDefaults = next;
+  }
+  getConnectionDefaults() { return { route: this.doc.kind === 'mind' ? 'curve' : 'orthogonal', ...this.connectionDefaults }; }
+  setTool(tool) {
+    this.suspendInteractions();
+    this.tool = ['select', 'pan', 'connect'].includes(tool) ? tool : 'select';
+    this.pendingConnection = null;
+    this.lastClick = null;
+    this.render();
+  }
+  setPreferences(preferences = {}) {
+    this.cancelHover(false);
+    for (const key of ['hoverConnect', 'smartGuides', 'grid']) if (typeof preferences[key] === 'boolean') this.preferences[key] = preferences[key];
+    if (!this.preferences.smartGuides) this.guides = [];
+    this.render();
+  }
+  setFormatPainter(style) {
+    if(this.readOnly&&style)return;
+    this.suspendInteractions();
+    this.formatPainter = style ? Object.fromEntries(['fill', 'stroke', 'textColor', 'fontSize', 'bold'].filter(key => style[key] !== undefined).map(key => [key, style[key]])) : null;
+    this.render();
+  }
+  getFormatPainter() { return this.formatPainter ? { ...this.formatPainter } : null; }
+  suspendInteractions() {
+    this.cancelHover(false);
+    this.cancelAction();
+    this.pendingConnection = null;
+    this.lastClick = null;
+    this.guides = [];
+    this.render();
+  }
+  cancelHover(render = true) {
+    const hadHover = !!this.hover;
+    if (this.hoverTimer !== null) clearTimeout(this.hoverTimer);
+    if (this.hoverFrame !== null) cancelAnimationFrame(this.hoverFrame);
+    this.hoverTimer = null;
+    this.hoverFrame = null;
+    this.hover = null;
+    if (hadHover && render) this.render();
+  }
+  directionAlreadyConnected(source, target) {
+    return this.doc.edges.some(edge => edge.source === source && edge.target === target);
+  }
+  hoverPermitted() {
+    return !this.readOnly && !this.action && !this.pendingConnection && this.tool === 'select' && !this.space && !this.formatPainter && !document.hidden && !document.querySelector('dialog[open], .floating-menu, #inline-editor') && !document.activeElement?.closest?.('input, textarea, select, [contenteditable="true"]');
+  }
+  portAt(clientX, clientY) {
+    const hit = document.elementFromPoint(clientX, clientY);
+    if (!hit || !this.svg.contains(hit)) return null;
+    const port = hit.closest('[data-port][data-owner]');
+    return port ? { nodeId: port.getAttribute('data-owner'), side: port.getAttribute('data-port') } : null;
+  }
+  trackHover(event) {
+    this.lastPointer = { clientX: event.clientX, clientY: event.clientY };
+    if (event.pointerType === 'touch' || event.buttons || !this.hoverPermitted()) { this.cancelHover(); return; }
+    const port = this.portAt(event.clientX, event.clientY);
+    if (!port || !this.selectedNodes.has(port.nodeId)) { this.cancelHover(); return; }
+    const key = `${port.nodeId}:${port.side}`;
+    if (this.hover?.key === key) return;
+    this.cancelHover(false);
+    const candidate = findDirectionalNeighbor(this.getVisibleDocument(), port.nodeId, port.side);
+    const hover = { ...port, key, candidate, documentId: this.doc.id, startedAt: performance.now(), progress: 0, completed: !!candidate && this.directionAlreadyConnected(port.nodeId, candidate.nodeId) };
+    this.hover = hover;
+    this.render();
+    if (!candidate || hover.completed || !this.preferences.hoverConnect) return;
+    const updateProgress = () => {
+      if (this.hover !== hover || hover.completed) return;
+      hover.progress = Math.min(1, (performance.now() - hover.startedAt) / 700);
+      this.svg.querySelector('[data-hover-progress]')?.setAttribute('stroke-dashoffset', String(44 * (1 - hover.progress)));
+      this.hoverFrame = requestAnimationFrame(updateProgress);
+    };
+    this.hoverFrame = requestAnimationFrame(updateProgress);
+    this.hoverTimer = setTimeout(() => {
+      this.hoverTimer = null;
+      if (this.hover !== hover || !this.hoverPermitted() || this.doc.id !== hover.documentId || !this.selectedNodes.has(hover.nodeId)) { this.cancelHover(); return; }
+      const underPointer = this.lastPointer && this.portAt(this.lastPointer.clientX, this.lastPointer.clientY);
+      const latest = findDirectionalNeighbor(this.getVisibleDocument(), hover.nodeId, hover.side);
+      if (!underPointer || underPointer.nodeId !== hover.nodeId || underPointer.side !== hover.side || latest?.nodeId !== hover.candidate.nodeId) { this.cancelHover(); return; }
+      hover.completed = true;
+      hover.progress = 1;
+      if (this.hoverFrame !== null) cancelAnimationFrame(this.hoverFrame);
+      this.hoverFrame = null;
+      if (!this.directionAlreadyConnected(hover.nodeId, latest.nodeId)) this.finishConnection(hover.nodeId, hover.side, latest.nodeId, latest.targetSide, { preserveSelection: true });
+      if (this.hover === hover) this.render();
+    }, 700);
+  }
+  hoverMarkup() {
+    const hover = this.hover;
+    if (!hover) return '';
+    const source = this.doc.nodes.find(node => node.id === hover.nodeId);
+    if (!source) return '';
+    const { zoom } = this.viewport;
+    const anchor = anchors(source)[hover.side];
+    const candidate = hover.candidate;
+    let preview = '';
+    if (candidate && !hover.completed) {
+      const edge = { ...this.getConnectionDefaults(), source: source.id, target: candidate.nodeId, sourceSide: hover.side, targetSide: candidate.targetSide };
+      const geometry = edgeGeometry(edge, this.doc.nodes), appearance = edgeAppearance(edge, this.doc.kind);
+      preview = `${this.previewMarkers(appearance)}<path data-hover-preview="true" d="${esc(geometry.d)}" fill="none" stroke="#5264ed" stroke-width="${appearance.lineWidth / zoom}" stroke-dasharray="${6 / zoom} ${4 / zoom}" ${this.previewMarkerAttributes(appearance)} pointer-events="none"/>`;
+    }
+    const label = !candidate ? '点击添加图形' : hover.completed ? '已连接' : this.preferences.hoverConnect ? '停留连接 · 点击立即连接' : '点击立即连接';
+    const width = !candidate ? 136 : hover.completed ? 94 : this.preferences.hoverConnect ? 232 : 136;
+    // Place help perpendicular to the connection ray so the arrow and target
+    // label remain visible; clamp in screen space because zoom is independent.
+    const offset = ['left', 'right'].includes(hover.side) ? { x: -width / 2, y: -54 } : { x: 18, y: -17 };
+    const viewportRect = this.svg.getBoundingClientRect();
+    const screenAnchor = { x: this.viewport.x + anchor.x * zoom, y: this.viewport.y + anchor.y * zoom };
+    offset.x = clamp(screenAnchor.x + offset.x, 8, Math.max(8, viewportRect.width - width - 8)) - screenAnchor.x;
+    offset.y = clamp(screenAnchor.y + offset.y, 8, Math.max(8, viewportRect.height - 34 - 8)) - screenAnchor.y;
+    const ring = candidate && this.preferences.hoverConnect && !hover.completed ? `<circle cx="18" cy="17" r="7" fill="none" stroke="#dce0ff" stroke-width="2"/><circle data-hover-progress="true" cx="18" cy="17" r="7" fill="none" stroke="#5264ed" stroke-width="2.5" stroke-linecap="round" stroke-dasharray="44" stroke-dashoffset="${44 * (1 - hover.progress)}" transform="rotate(-90 18 17)"/>` : `<path d="M13 17h10 M18 12v10" fill="none" stroke="#5264ed" stroke-width="1.7"/>`;
+    return `${preview}<g data-hover-tooltip="true" transform="translate(${anchor.x},${anchor.y}) scale(${1 / zoom}) translate(${offset.x},${offset.y})" pointer-events="none"><rect width="${width}" height="34" rx="8" fill="#ffffff" stroke="#d6dcf6"/>${ring}<text x="33" y="22" fill="#34415a" font-size="13" font-family="system-ui, sans-serif">${label}</text></g>`;
+  }
+  contextMenu(event) {
+    event.preventDefault();
+    const nodeId = event.target.closest('[data-node-id]')?.getAttribute('data-node-id');
+    const edgeId = event.target.closest('[data-edge-id]')?.getAttribute('data-edge-id');
+    this.suspendInteractions();
+    this.svg.setAttribute('data-keyboard-focus', 'false');
+    this.svg.setAttribute('data-input-modality', 'pointer');
+    if (nodeId && !this.selectedNodes.has(nodeId)) this.setSelection([nodeId]);
+    else if (edgeId && !this.selectedEdges.has(edgeId)) this.setSelection([], [edgeId]);
+    this.callbacks.onContextMenu?.({ clientX: event.clientX, clientY: event.clientY, point: this.toWorld(event.clientX, event.clientY), selection: this.getSelection() });
+  }
+  getViewport() { return { ...this.viewport }; }
+  centerPoint() {
+    const bounds = this.svg.getBoundingClientRect();
+    return { x: (bounds.width / 2 - this.viewport.x) / this.viewport.zoom, y: (bounds.height / 2 - this.viewport.y) / this.viewport.zoom };
+  }
+  toWorld(clientX, clientY) {
+    const rect = this.svg.getBoundingClientRect();
+    return { x: (clientX - rect.left - this.viewport.x) / this.viewport.zoom, y: (clientY - rect.top - this.viewport.y) / this.viewport.zoom };
+  }
+  setZoom(zoom, clientPoint) {
+    this.cancelHover(false);
+    const rect = this.svg.getBoundingClientRect();
+    const x = clientPoint ? clientPoint.x - rect.left : rect.width / 2;
+    const y = clientPoint ? clientPoint.y - rect.top : rect.height / 2;
+    const old = this.viewport.zoom;
+    const next = clamp(Number(zoom) || 1, 0.2, 2.5);
+    this.viewport.x = x - (x - this.viewport.x) * next / old;
+    this.viewport.y = y - (y - this.viewport.y) * next / old;
+    this.viewport.zoom = next;
+    this.render();
+    this.callbacks.onViewport?.(this.getViewport());
+  }
+  fit() {
+    this.cancelHover(false);
+    const rect = this.svg.getBoundingClientRect();
+    const visible = this.getVisibleDocument(), bounds = diagramBounds(visible.nodes, 70);
+    if (!visible.nodes.length) this.viewport = { x: rect.width / 2, y: rect.height / 2, zoom: 1 };
+    else {
+      const zoom = clamp(Math.min(rect.width / bounds.width, rect.height / bounds.height, 1), 0.2, 2.5);
+      this.viewport = { x: (rect.width - bounds.width * zoom) / 2 - bounds.x * zoom, y: (rect.height - bounds.height * zoom) / 2 - bounds.y * zoom, zoom };
+    }
+    this.render();
+    this.callbacks.onViewport?.(this.getViewport());
+  }
+  updateCursor() {
+    this.svg.style.cursor = this.action?.type === 'pan' ? 'grabbing' : this.tool === 'pan' || this.space ? 'grab' : this.tool === 'connect' || this.pendingConnection || this.formatPainter ? 'crosshair' : 'default';
+  }
+  previewMarkers(appearance) {
+    return `<defs>${edgeMarkerMarkup(`${this.markerId}-preview-start`, appearance.startArrow, '#5264ed')}${edgeMarkerMarkup(`${this.markerId}-preview-end`, appearance.endArrow, '#5264ed')}</defs>`;
+  }
+  previewMarkerAttributes(appearance) {
+    return `${appearance.startArrow !== 'none' ? `marker-start="url(#${this.markerId}-preview-start)"` : ''} ${appearance.endArrow !== 'none' ? `marker-end="url(#${this.markerId}-preview-end)"` : ''}`;
+  }
+  connectionPreview(connection) {
+    const node = this.doc.nodes.find(n => n.id === connection.nodeId);
+    if (!node) return null;
+    const start = nodeAnchor(node, connection.side), dx = this.pointer.x - start.x, dy = this.pointer.y - start.y;
+    const targetSide = Math.abs(dx) >= Math.abs(dy) ? dx >= 0 ? 'left' : 'right' : dy >= 0 ? 'top' : 'bottom';
+    const pointer = { id: `${this.markerId}-pointer`, shape: 'rect', x: this.pointer.x, y: this.pointer.y, w: 0, h: 0 };
+    const edge = { ...this.getConnectionDefaults(), source: node.id, sourceSide: connection.side, target: pointer.id, targetSide };
+    return { geometry: edgeGeometry(edge, [node, pointer]), appearance: edgeAppearance(edge, this.doc.kind) };
+  }
+  alignmentMarkup() {
+    const { x, y, zoom } = this.viewport;
+    let markup = this.guides.map(guide => {
+      const vertical = guide.axis === 'x';
+      const x1 = vertical ? guide.value : guide.from, y1 = vertical ? guide.from : guide.value;
+      const x2 = vertical ? guide.value : guide.to, y2 = vertical ? guide.to : guide.value;
+      const coordinates = `x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"`;
+      return `<g pointer-events="none" aria-hidden="true"><line ${coordinates} stroke="white" stroke-opacity=".9" stroke-width="${4 / zoom}"/><line data-smart-guide="${guide.axis}" ${coordinates} stroke="#d92d82" stroke-width="${1.5 / zoom}" stroke-dasharray="${5 / zoom} ${3 / zoom}"/><circle cx="${x1}" cy="${y1}" r="${2.5 / zoom}" fill="white" stroke="#d92d82" stroke-width="${1.5 / zoom}"/><circle cx="${x2}" cy="${y2}" r="${2.5 / zoom}" fill="white" stroke="#d92d82" stroke-width="${1.5 / zoom}"/></g>`;
+    }).join('');
+    if (this.action?.type !== 'drag' || !this.action.moved) return markup;
+    const labels = [];
+    if (this.guides.length) labels.push(new Set(this.guides.map(guide => guide.axis)).size > 1 ? '横纵对齐' : '已对齐');
+    if (this.action.axisLock) labels.push(this.action.axisLock === 'x' ? '水平移动' : '垂直移动');
+    if (!labels.length) return markup;
+    const label = labels.join(' · '), width = [...label].length * 12 + 20;
+    const rect = this.svg.getBoundingClientRect();
+    const left = clamp(this.pointer.x * zoom + x + 16, 12, Math.max(12, rect.width - width - 12));
+    const top = clamp(this.pointer.y * zoom + y + 20, 12, Math.max(12, rect.height - 36));
+    markup += `<g data-drag-feedback="true" transform="translate(${(left - x) / zoom},${(top - y) / zoom}) scale(${1 / zoom})" pointer-events="none" aria-hidden="true"><rect width="${width}" height="24" rx="6" fill="#fff5fa" stroke="#efb5d1"/><text x="10" y="16" fill="#a61c61" font-size="12" font-weight="600" font-family="system-ui, sans-serif">${label}</text></g>`;
+    return markup;
+  }
+  render() {
+    if (!this.doc) return;
+    const view = branchVisibility(this.doc, this.collapsedNodes);
+    const { x, y, zoom } = this.viewport;
+    const unit = 20 * zoom;
+    const radius = zoom > 0.6 ? 1 : 0.7;
+    const markerDefs = [];
+    const edges = view.edges.map((edge, index) => {
+      const geometry = edgeGeometry(edge, this.doc.nodes);
+      if (!geometry.d) return '';
+      const selected = this.selectedEdges.has(edge.id);
+      const appearance = edgeAppearance(edge, this.doc.kind), color = selected ? '#6366f1' : edge.color || '#8190a5';
+      const startMarker = `${this.markerId}-edge-${index}-start`, endMarker = `${this.markerId}-edge-${index}-end`;
+      markerDefs.push(edgeMarkerMarkup(startMarker, appearance.startArrow, color), edgeMarkerMarkup(endMarker, appearance.endArrow, color));
+      const markerAttributes = `${appearance.startArrow !== 'none' ? `marker-start="url(#${startMarker})"` : ''} ${appearance.endArrow !== 'none' ? `marker-end="url(#${endMarker})"` : ''}`;
+      const lineWidth = appearance.lineWidth + (selected ? 1 : 0);
+      const dashArray = Array.isArray(appearance.dashArray) ? appearance.dashArray.join(' ') : appearance.dashArray;
+      const label = String(edge.label || '');
+      const width = Math.min(440, Math.max(26, [...label].length * 9 + 16));
+      const labelMarkup = label ? `<g transform="translate(${geometry.labelX},${geometry.labelY})"><rect x="${-width / 2}" y="-12" width="${width}" height="24" rx="5" fill="white"/><text text-anchor="middle" dominant-baseline="central" fill="${selected ? '#4f46e5' : '#596477'}" font-size="12" font-family="system-ui, sans-serif">${esc(label.length > 46 ? label.slice(0, 45) + '…' : label)}</text></g>` : '';
+      return `<g class="canvas-edge" data-edge-id="${esc(edge.id)}" tabindex="0" role="button" aria-label="连线${label ? '：' + esc(label) : ''}"><path d="${esc(geometry.d)}" fill="none" stroke="transparent" stroke-width="${Math.max(lineWidth + 10, 14 / zoom)}" pointer-events="stroke"/><path data-edge-line="true" d="${esc(geometry.d)}" fill="none" stroke="${esc(color)}" stroke-width="${lineWidth}" stroke-linejoin="round" stroke-linecap="round" ${dashArray ? `stroke-dasharray="${esc(dashArray)}"` : ''} ${markerAttributes} pointer-events="none"/>${labelMarkup}</g>`;
+    }).join('');
+    const containers = [], containerControls = [];
+    const nodes = view.nodes.map((node) => {
+      const selected = this.selectedNodes.has(node.id);
+      const connecting = this.pendingConnection?.nodeId === node.id;
+      const handleRadius = 4 / zoom;
+      const ports = SIDES.map((side) => {
+        const anchor = anchors(node)[side];
+        return `<circle class="canvas-port" data-port="${side}" data-owner="${esc(node.id)}" cx="${anchor.x - node.x}" cy="${anchor.y - node.y}" r="${handleRadius}" fill="white" stroke="#6366f1" stroke-width="${1.5 / zoom}" style="cursor:crosshair"/>`;
+      }).join('');
+      const resize = selected && this.selectedNodes.size === 1 ? `<rect data-resize="${esc(node.id)}" x="${node.w - 4 / zoom}" y="${node.h - 4 / zoom}" width="${8 / zoom}" height="${8 / zoom}" rx="${1 / zoom}" fill="white" stroke="#6366f1" stroke-width="${1.3 / zoom}" style="cursor:nwse-resize"/>` : '';
+      const attributes = `data-node-id="${esc(node.id)}" transform="translate(${node.x},${node.y})"`;
+      const opening = `<g class="canvas-node${selected ? ' is-selected' : ''}" ${attributes} tabindex="0" role="button" aria-label="${esc(node.label || '未命名图形')}" aria-pressed="${selected}" style="cursor:${this.tool === 'connect' || this.formatPainter ? 'crosshair' : 'move'}">`;
+      const markup = nodeMarkup(node, { selected, highlighted: connecting || this.hover?.candidate?.nodeId === node.id, zoom, interactive: true });
+      const branchCount = view.index.descendants.get(node.id) || 0, folded = view.folded.has(node.id);
+      const foldControl = view.index.valid && branchCount ? `<g data-fold-node="${esc(node.id)}" class="canvas-fold" role="button" tabindex="0" aria-label="${folded ? '展开' : '折叠'} ${esc(node.label || '未命名主题')} 的分支（${branchCount} 个主题）" aria-expanded="${!folded}" transform="translate(${node.w + 19 / zoom},${node.h / 2}) scale(${1 / zoom})" style="cursor:pointer"><rect x="-12" y="-12" width="${folded ? 44 : 24}" height="24" rx="12" fill="white" stroke="#a99de6" stroke-width="1.3"/><path d="M-4 0h8${folded ? ' M0-4v8' : ''}" fill="none" stroke="#6553c5" stroke-width="1.6" pointer-events="none"/>${folded ? `<text x="18" y="4" text-anchor="middle" font-size="10" fill="#6553c5" font-family="system-ui,sans-serif" pointer-events="none">${branchCount > 99 ? '99+' : branchCount}</text>` : ''}</g>` : '';
+      const controls = (this.readOnly ? '' : `<g class="canvas-ports" style="opacity:${selected || connecting || this.tool === 'connect' ? 1 : 0}">${ports}</g>${resize}`) + foldControl;
+      if (isContainerShape(node.shape)) {
+        containers.push(`${opening}${markup}</g>`);
+        containerControls.push(`<g class="canvas-node canvas-container-controls" ${attributes} pointer-events="none">${controls}</g>`);
+        return '';
+      }
+      return `${opening}${markup}${controls}</g>`;
+    }).join('');
+    let overlay = '';
+    const connection = this.action?.type === 'connect' ? this.action : this.pendingConnection;
+    if (connection) {
+      const preview = this.connectionPreview(connection);
+      if (preview) overlay += `${this.previewMarkers(preview.appearance)}<path data-connection-preview="true" d="${esc(preview.geometry.d)}" fill="none" stroke="#5264ed" stroke-width="${preview.appearance.lineWidth / zoom}" stroke-dasharray="6 5" ${this.previewMarkerAttributes(preview.appearance)} pointer-events="none"/>`;
+    }
+    if (this.action?.type === 'marquee') {
+      const a = this.action.start;
+      const b = this.pointer;
+      overlay += `<rect x="${Math.min(a.x, b.x)}" y="${Math.min(a.y, b.y)}" width="${Math.abs(a.x - b.x)}" height="${Math.abs(a.y - b.y)}" fill="#6366f1" fill-opacity=".07" stroke="#6366f1" stroke-width="${1 / zoom}" pointer-events="none"/>`;
+    }
+    overlay += this.hoverMarkup();
+    overlay += this.alignmentMarkup();
+    this.svg.innerHTML = `<style>.canvas-node:hover .canvas-ports{opacity:1!important}.canvas-node:focus-visible{outline:none}.canvas-node:focus-visible [data-shape-outline]{stroke:#5264ed;stroke-width:2.5;vector-effect:non-scaling-stroke}.canvas-edge{cursor:pointer}.canvas-port,[data-resize]{pointer-events:all}.canvas-edge:focus-visible{outline:none}.canvas-edge:focus-visible path:first-child{stroke:#6366f1;stroke-opacity:.15}</style><defs><pattern id="${this.markerId}-grid" width="${unit}" height="${unit}" patternUnits="userSpaceOnUse" x="${x % unit}" y="${y % unit}"><circle cx="1" cy="1" r="${radius}" fill="#cdd3e0"/></pattern>${markerDefs.join('')}</defs><rect width="100%" height="100%" fill="#f8f9fc"/>${this.preferences.grid ? `<rect width="100%" height="100%" fill="url(#${this.markerId}-grid)"/>` : ''}<g transform="translate(${x},${y}) scale(${zoom})">${containers.join('')}${edges}${nodes}${containerControls.join('')}${overlay}</g>${!this.doc.nodes.length ? '<g pointer-events="none"><text x="50%" y="46%" text-anchor="middle" fill="#475569" font-family="system-ui, sans-serif" font-size="20" font-weight="600">从一个想法开始</text><text x="50%" y="46%" dy="35" text-anchor="middle" fill="#8190a5" font-family="system-ui, sans-serif" font-size="14">点击左侧图形，或把它拖进画布</text></g>' : ''}`;
+    this.updateCursor();
+  }
+
+  pointerDown(event) {
+    if (event.button !== 0 && event.button !== 1) return;
+    if (this.action) return;
+    this.cancelHover(false);
+    this.guides = [];
+    this.svg.setAttribute('data-keyboard-focus', 'false');
+    this.svg.setAttribute('data-input-modality', 'pointer');
+    if (event.shiftKey || this.tool !== 'select' || this.space || event.button !== 0) this.lastClick = null;
+    event.preventDefault();
+    this.svg.focus({ preventScroll: true });
+    const point = this.toWorld(event.clientX, event.clientY);
+    this.pointer = point;
+    const target = event.target;
+    const nodeElement = target.closest('[data-node-id]');
+    const edgeElement = target.closest('[data-edge-id]');
+    const nodeId = nodeElement?.getAttribute('data-node-id');
+    const foldId = target.closest('[data-fold-node]')?.getAttribute('data-fold-node');
+    if (foldId && event.button === 0 && !this.space) { this.lastClick = null; this.toggleBranch(foldId); return; }
+    if(this.readOnly&&nodeId&&!this.space&&event.button===0){this.setSelection([nodeId]);return;}
+    if(this.readOnly&&edgeElement&&!this.space&&event.button===0){this.setSelection([],[edgeElement.getAttribute('data-edge-id')]);return;}
+    if (this.formatPainter && !this.readOnly && nodeId && event.button === 0 && !this.space) {
+      const node = this.doc.nodes.find(n => n.id === nodeId);
+      const style = this.formatPainter; this.formatPainter = null; this.lastClick = null;
+      let changed = false;
+      for (const key of ['fill', 'stroke', 'textColor', 'fontSize', 'bold']) if (style[key] !== undefined && node[key] !== style[key]) { node[key] = style[key]; changed = true; }
+      this.setSelection([nodeId]);
+      if (changed) this.callbacks.onChange?.();
+      this.callbacks.onFormatPainted?.({ nodeId });
+      this.render();
+      return;
+    }
+    if (this.readOnly || this.tool === 'pan' || this.space || event.button === 1) {
+      this.action = { type: 'pan', clientX: event.clientX, clientY: event.clientY, viewport: { ...this.viewport } };
+    } else if (this.pendingConnection && nodeId) {
+      const source = this.pendingConnection;
+      const targetNode = this.doc.nodes.find((node) => node.id === nodeId);
+      this.finishConnection(source.nodeId, source.side, nodeId, target.getAttribute('data-port') || this.nearestSide(targetNode, point));
+      this.pendingConnection = null;
+      this.render();
+      return;
+    } else if (target.hasAttribute('data-port')) {
+      const owner = target.getAttribute('data-owner');
+      if (!this.selectedNodes.has(owner)) this.setSelection([owner]);
+      this.action = { type: 'connect', nodeId: owner, side: target.getAttribute('data-port'), start: point, moved: false };
+    } else if (target.hasAttribute('data-resize')) {
+      const node = this.doc.nodes.find((n) => n.id === target.getAttribute('data-resize'));
+      this.action = { type: 'resize', nodeId: node.id, w: node.w, h: node.h, start: point, moved: false };
+    } else if (nodeId) {
+      if (this.tool === 'connect') {
+        const node = this.doc.nodes.find((n) => n.id === nodeId);
+        this.pendingConnection = { nodeId, side: this.nearestSide(node, point) };
+        this.callbacks.onStatus?.('选择另一个图形完成连线，按 Esc 取消');
+        this.render();
+        return;
+      }
+      const toggleOnClick = !!event.shiftKey && this.selectedNodes.has(nodeId);
+      // Shift starts a constrained group drag too. Deselect an existing item
+      // only when the gesture finishes as a click, never on pointerdown.
+      if (event.shiftKey && !toggleOnClick) this.setSelection([...this.selectedNodes, nodeId]);
+      else if (!event.shiftKey && !this.selectedNodes.has(nodeId)) this.setSelection([nodeId]);
+      this.action = { type: 'drag', clickedId: nodeId, toggleOnClick, shiftClick: !!event.shiftKey, start: point, origins: this.doc.nodes.filter((n) => this.selectedNodes.has(n.id)).map((n) => ({ id: n.id, x: n.x, y: n.y })), moved: false };
+    } else if (edgeElement) {
+      const edgeId = edgeElement.getAttribute('data-edge-id');
+      this.setSelection([], event.shiftKey ? [...new Set([...this.selectedEdges, edgeId])] : [edgeId]);
+      this.action = { type: 'edge-click', clickedId: edgeId, start: point, moved: false };
+    } else {
+      this.pendingConnection = null;
+      const originalSelection = this.getSelection();
+      const initialNodes = event.shiftKey ? [...this.selectedNodes] : [];
+      if (!event.shiftKey) this.setSelection();
+      this.action = { type: 'marquee', start: point, initialNodes, originalSelection, moved: false };
+    }
+    if (!['drag', 'edge-click'].includes(this.action.type)) this.lastClick = null;
+    this.action.pointerId = event.pointerId;
+    try { this.svg.setPointerCapture(event.pointerId); } catch { /* Pointer already released. */ }
+    this.render();
+  }
+
+  pointerMove(event) {
+    const action = this.action;
+    if (action && action.pointerId !== event.pointerId) return;
+    this.pointer = this.toWorld(event.clientX, event.clientY);
+    if (!action) { if (this.pendingConnection) this.updateConnectionPreview(this.pendingConnection); return; }
+    if (action.type === 'pan') {
+      this.viewport.x = action.viewport.x + event.clientX - action.clientX;
+      this.viewport.y = action.viewport.y + event.clientY - action.clientY;
+      this.callbacks.onViewport?.(this.getViewport());
+    } else {
+      const dx = this.pointer.x - action.start.x;
+      const dy = this.pointer.y - action.start.y;
+      if (Math.hypot(dx, dy) * this.viewport.zoom > 3) action.moved = true;
+      if (action.moved && action.type === 'drag') {
+        const origin = action.origins[0];
+        let offsetX = dx, offsetY = dy;
+        if (event.shiftKey) action.axisLock ||= Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+        else action.axisLock = null;
+        if (action.axisLock === 'x') offsetY = 0;
+        if (action.axisLock === 'y') offsetX = 0;
+        this.guides = [];
+        if (!event.altKey) {
+          const desired = action.origins.map(n => ({ id: n.id, x: n.x + offsetX, y: n.y + offsetY }));
+          const snapped = this.preferences.smartGuides ? smartSnap(this.getVisibleDocument().nodes, action.origins.map(n => n.id), desired, { tolerance: 8 / this.viewport.zoom, releaseTolerance: 13 / this.viewport.zoom, previousGuides: action.snapGuides || [], axes: action.axisLock ? [action.axisLock] : ['x', 'y'] }) : { dx: 0, dy: 0, guides: [] };
+          this.guides = snapped.guides;
+          if (action.axisLock !== 'y') {
+            if (snapped.guides.some(g => g.axis === 'x')) offsetX += snapped.dx;
+            else if (this.preferences.grid) offsetX = Math.round((origin.x + offsetX) / 10) * 10 - origin.x;
+          }
+          if (action.axisLock !== 'x') {
+            if (snapped.guides.some(g => g.axis === 'y')) offsetY += snapped.dy;
+            else if (this.preferences.grid) offsetY = Math.round((origin.y + offsetY) / 10) * 10 - origin.y;
+          }
+        }
+        action.snapGuides = this.guides;
+        // Clamp one shared offset so a group keeps its spacing at world bounds.
+        offsetX = clamp(offsetX, Math.max(...action.origins.map(n => -100000 - n.x)), Math.min(...action.origins.map(n => 100000 - n.x)));
+        offsetY = clamp(offsetY, Math.max(...action.origins.map(n => -100000 - n.y)), Math.min(...action.origins.map(n => 100000 - n.y)));
+        for (const initial of action.origins) {
+          const node = this.doc.nodes.find((n) => n.id === initial.id);
+          if (node) { node.x = clamp(initial.x + offsetX, -100000, 100000); node.y = clamp(initial.y + offsetY, -100000, 100000); }
+        }
+      }
+      if (action.moved && action.type === 'resize') {
+        const node = this.doc.nodes.find((n) => n.id === action.nodeId);
+        if (node) { node.w = clamp(Math.round((action.w + dx) / 10) * 10, 40, 4000); node.h = clamp(Math.round((action.h + dy) / 10) * 10, 24, 4000); }
+      }
+      if (action.type === 'marquee') {
+        const minX = Math.min(action.start.x, this.pointer.x), maxX = Math.max(action.start.x, this.pointer.x);
+        const minY = Math.min(action.start.y, this.pointer.y), maxY = Math.max(action.start.y, this.pointer.y);
+        this.selectedNodes = new Set([...action.initialNodes, ...this.getVisibleDocument().nodes.filter((node) => isContainerShape(node.shape)
+          ? node.x >= minX && node.x + node.w <= maxX && node.y >= minY && node.y + node.h <= maxY
+          : node.x < maxX && node.x + node.w > minX && node.y < maxY && node.y + node.h > minY).map((node) => node.id)]);
+      }
+    }
+    if (action.type === 'connect') this.updateConnectionPreview(action);
+    else this.render();
+  }
+
+  updateConnectionPreview(connection) {
+    const data = this.connectionPreview(connection);
+    const preview = this.svg.querySelector('[data-connection-preview]');
+    if (!data || !preview) return;
+    preview.setAttribute('d', data.geometry.d);
+  }
+
+  pointerUp(event) {
+    const action = this.action;
+    if (!action || action.pointerId !== event.pointerId) return;
+    this.action = null;
+    this.guides = [];
+    this.pointer = this.toWorld(event.clientX, event.clientY);
+    try { this.svg.releasePointerCapture(event.pointerId); } catch { /* No active capture. */ }
+    if (action.type === 'connect') {
+      const target = document.elementFromPoint(event.clientX, event.clientY);
+      const nodeElement = target?.closest('[data-node-id]');
+      const targetId = nodeElement?.getAttribute('data-node-id');
+      if (targetId && targetId !== action.nodeId) {
+        const node = this.doc.nodes.find((n) => n.id === targetId);
+        this.finishConnection(action.nodeId, action.side, targetId, target.getAttribute('data-port') || this.nearestSide(node, this.pointer));
+      } else if (!action.moved) {
+        const candidate = findDirectionalNeighbor(this.getVisibleDocument(), action.nodeId, action.side);
+        if (candidate) {
+          if (this.directionAlreadyConnected(action.nodeId, candidate.nodeId)) this.callbacks.onStatus?.('这两个图形已经连接');
+          else this.finishConnection(action.nodeId, action.side, candidate.nodeId, candidate.targetSide, { preserveSelection: true });
+        } else this.callbacks.onQuickAdd?.({ nodeId: action.nodeId, side: action.side, clientX: event.clientX, clientY: event.clientY });
+      }
+    } else if (action.type === 'drag' && action.moved) {
+      if (action.origins.some(initial => { const node = this.doc.nodes.find(n => n.id === initial.id); return node && (node.x !== initial.x || node.y !== initial.y); })) this.callbacks.onChange?.();
+    } else if (action.type === 'drag' && action.toggleOnClick) this.setSelection([...this.selectedNodes].filter(id => id !== action.clickedId), [...this.selectedEdges]);
+    else if (action.type === 'resize' && action.moved) {
+      const node = this.doc.nodes.find(n => n.id === action.nodeId);
+      if (node && (node.w !== action.w || node.h !== action.h)) this.callbacks.onChange?.();
+    }
+    else if (action.type === 'marquee') this.callbacks.onSelection?.(this.getSelection());
+    this.render();
+    if (!action.moved && !action.shiftClick && !event.shiftKey && ['drag', 'edge-click'].includes(action.type)) this.completeClick({ type: action.type === 'drag' ? 'node' : 'edge', id: action.clickedId }, event);
+    else this.lastClick = null;
+  }
+
+  cancelAction() {
+    this.cancelHover(false);
+    this.guides = [];
+    const action = this.action;
+    if (!action) return;
+    if (action.type === 'drag') for (const original of action.origins) {
+      const node = this.doc.nodes.find((n) => n.id === original.id);
+      if (node) { node.x = original.x; node.y = original.y; }
+    }
+    if (action.type === 'resize') {
+      const node = this.doc.nodes.find((n) => n.id === action.nodeId);
+      if (node) { node.w = action.w; node.h = action.h; }
+    }
+    if (action.type === 'marquee') {
+      this.selectedNodes = new Set(action.originalSelection.nodes);
+      this.selectedEdges = new Set(action.originalSelection.edges);
+      this.callbacks.onSelection?.(this.getSelection());
+    }
+    this.action = null;
+    try { this.svg.releasePointerCapture(action.pointerId); } catch { /* Capture may have already ended. */ }
+    this.render();
+  }
+
+  nearestSide(node, point) {
+    if (!node) return 'top';
+    return SIDES.reduce((best, side) => {
+      const all = anchors(node);
+      const distance = (p) => (p.x - point.x) ** 2 + (p.y - point.y) ** 2;
+      return distance(all[side]) < distance(all[best]) ? side : best;
+    }, 'top');
+  }
+  finishConnection(source, sourceSide, target, targetSide, { preserveSelection = false } = {}) {
+    if (![source, target].every((id) => this.doc.nodes.some((node) => node.id === id))) { this.callbacks.onStatus?.('图形已被移除，请重新连线'); return; }
+    if (source === target) { this.callbacks.onStatus?.('请选择另一个图形'); return; }
+    if (this.doc.edges.length >= 3000) { this.callbacks.onStatus?.('当前文件最多支持 3000 条连线'); return; }
+    if (this.doc.edges.some((edge) => edge.source === source && edge.target === target && edge.sourceSide === sourceSide && edge.targetSide === targetSide)) { this.callbacks.onStatus?.('这两个连接点已有连线'); return; }
+    const edge = createEdge(source, target, { ...this.getConnectionDefaults(), sourceSide, targetSide });
+    this.doc.edges.push(edge);
+    if (!preserveSelection) { this.selectedNodes.clear(); this.selectedEdges = new Set([edge.id]); }
+    this.callbacks.onChange?.();
+    this.callbacks.onSelection?.(this.getSelection());
+    return edge;
+  }
+  completeClick(item, event) {
+    // Pointer capture and SVG redraws replace click targets. Recognize a
+    // double click/tap from completed gestures, without native dblclick.
+    const now = event.timeStamp || performance.now();
+    const previous = this.lastClick;
+    const close = previous && Math.hypot(event.clientX - previous.x, event.clientY - previous.y) <= 5;
+    if (previous && previous.type === item.type && previous.id === item.id && now - previous.time < 350 && close) {
+      this.lastClick = null;
+      this.callbacks.onEdit?.(item);
+    } else this.lastClick = { ...item, x: event.clientX, y: event.clientY, time: now };
+  }
+  wheel(event) {
+    event.preventDefault();
+    this.cancelHover(false);
+    const deltaScale = event.deltaMode === 1 ? 20 : event.deltaMode === 2 ? this.container.clientHeight : 1;
+    if (event.ctrlKey || event.metaKey) this.setZoom(this.viewport.zoom * Math.exp(-event.deltaY * deltaScale * 0.006), { x: event.clientX, y: event.clientY });
+    else {
+      this.viewport.x -= (event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX) * deltaScale;
+      this.viewport.y -= (event.shiftKey && !event.deltaX ? 0 : event.deltaY) * deltaScale;
+      this.render();
+      this.callbacks.onViewport?.(this.getViewport());
+    }
+  }
+  drop(event) {
+    if(this.readOnly)return;
+    this.suspendInteractions();
+    const shape = event.dataTransfer?.getData('application/x-flowline-shape');
+    if (!SHAPES.includes(shape)) return;
+    event.preventDefault();
+    if (this.doc.nodes.length >= 1000) { this.callbacks.onStatus?.('当前文件最多支持 1000 个图形'); return; }
+    const point = this.toWorld(event.clientX, event.clientY);
+    const node = createNode(shape, point.x, point.y);
+    node.x = clamp(Math.round((point.x - node.w / 2) / 10) * 10, -100000, 100000);
+    node.y = clamp(Math.round((point.y - node.h / 2) / 10) * 10, -100000, 100000);
+    this.doc.nodes.push(node);
+    this.setSelection([node.id]);
+    this.callbacks.onChange?.();
+  }
+  moveSelection(dx, dy) {
+    if(this.readOnly)return;
+    this.cancelAction();
+    if (!this.selectedNodes.size) return;
+    for (const node of this.doc.nodes) if (this.selectedNodes.has(node.id)) { node.x = clamp(node.x + dx, -100000, 100000); node.y = clamp(node.y + dy, -100000, 100000); }
+    this.render();
+    this.callbacks.onChange?.();
+  }
+  destroy() {
+    this.suspendInteractions();
+    this.observer.disconnect();
+    this.listeners.forEach((remove) => remove());
+    this.svg.remove();
+  }
+}

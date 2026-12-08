@@ -1,0 +1,698 @@
+import { createDiagram, createNode, createEdge, clone, uid, nodeMarkup, diagramToSvg, serializeDiagram, validateDiagram, SHAPES, isContainerShape } from './model.js';
+import { DiagramCanvas } from './canvas.js';
+import { installEnhancements } from './enhancements.js';
+import { installTemplatePicker } from './template-picker.js';
+import { installAiPanel } from './ai-panel.js';
+import { installShapeLibrary, shapeOptions, edgeInspector, edgePreset, connectionPreview, EDGE_ROUTES, EDGE_STYLES, EDGE_ARROWS } from './elements-ui.js';
+import { instantiateTemplate, createTemplateStore } from './template-store.js';
+import { createCloudWorkspace } from './cloud-workspace.js';
+import { createPersistentDraftStore } from './cloud-draft-store.js';
+import { installWorkspaceLibraryUI } from './workspace-library-ui.js';
+import { installCollabLibraryUI } from './collab-library-ui.js';
+import { installOutlineUI } from './outline-ui.js';
+import { installDiagramNavigation } from './diagram-navigation.js';
+import { validateWorkspace } from './workspace-schema.js';
+import { installAccountUI } from './account-ui.js';
+import { installModelSettingsUI } from './model-settings-ui.js';
+import { createCollabClient } from './collab-client.js';
+import { installCollabUI } from './collab-ui.js';
+
+const $ = s => document.querySelector(s);
+const $$ = s => [...document.querySelectorAll(s)];
+const esc = s => String(s ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const paths = {
+ brush:'M4 3h12v7H4z M8 10v4h10v7 M16 6h4v8h-2', align:'M4 3v18 M8 6h12v4H8z M8 14h8v4H8z', folder:'M3 6h6l2 2h10v12H3z M3 6V4h6l2 2', grid:'M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z', help:'M9.5 9a2.5 2.5 0 1 1 4 2c-1.5 1-1.5 1-1.5 3 M12 17h.01', plus:'M12 5v14 M5 12h14', minus:'M5 12h14', close:'m6 6 12 12 M6 18 18 6', check:'m5 12 4 4L19 6', chevron:'m8 10 4 4 4-4', upload:'M12 16V3 m-4 4 4-4 4 4 M4 15v6h16v-6', download:'M12 3v13 m-4-4 4 4 4-4 M4 17v4h16v-4', flow:'M8 3h8v5H8z M8 16h8v5H8z M12 8v8', cursor:'m5 3 15 10-7 1-3 7z', hand:'M8 12V5a1.5 1.5 0 0 1 3 0v6-8a1.5 1.5 0 0 1 3 0v8-6a1.5 1.5 0 0 1 3 0v6-3a1.5 1.5 0 0 1 3 0v7c0 5-3 7-7 7-3 0-5-3-8-7-2-3 0-5 3-2z', connect:'M4 4h5v5H4z M15 15h5v5h-5z M9 6h8v9', undo:'M9 5 3 10l6 5 M4 10h10a6 6 0 0 1 0 12', redo:'m15 5 6 5-6 5 M20 10H10a6 6 0 0 0 0 12', copy:'M8 8h12v13H8z M16 8V3H3v13h5', trash:'M3 6h18 M9 6V3h6v3 M6 6l1 15h10l1-15 M10 10v7 M14 10v7', fit:'M3 9V3h6 M15 3h6v6 M21 15v6h-6 M9 21H3v-6', text:'M4 5h16 M12 5v15 M8 20h8 M4 5v3 M20 5v3', note:'M4 3h16v13l-5 5H4z M15 21v-5h5', branch:'M5 3v18 M5 8h14 M5 16h14 M16 5l3 3-3 3 M16 13l3 3-3 3', layout:'M2 9h6v6H2z M16 2h6v6h-6z M16 16h6v6h-6z M8 12h4V5h4 M12 12v7h4', spark:'m12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3z', shield:'m12 2 8 4v6c0 5-8 10-8 10S4 17 4 12V6z m-4 10 3 3 5-6', shapes:'M3 3h7v7H3z M16 3l5 7H11z M7 15a4 4 0 1 0 0 8 4 4 0 0 0 0-8', sliders:'M4 7h16 M4 17h16 M9 4v6 M15 14v6', arrow:'M5 12h14 m-5-5 5 5-5 5', bold:'M7 4h6a4 4 0 0 1 0 8H7z M7 12h7a4 4 0 0 1 0 8H7z', file:'M5 2h9l5 5v15H5z M14 2v6h5', clock:'M12 7v5l4 2', image:'M3 3h18v18H3z m0 14 6-6 4 4 3-3 5 5', code:'m8 6-6 6 6 6 m8-12 6 6-6 6 M14 3l-4 18'
+};
+function icon(name) { return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${name==='help'||name==='clock'?'<circle cx="12" cy="12" r="9"/>':''}<path d="${paths[name]||paths.file}"/></svg>`; }
+function hydrateIcons(root=document) { root.querySelectorAll('[data-icon]').forEach(el => {el.innerHTML=icon(el.dataset.icon);}); }
+hydrateIcons();
+const KEY = 'flowline.workspace.v1';
+const TEMPLATE_KEY = 'flowline.templates.v1';
+let activeRoom = null, roomBaseline = null, privateDocId = null, collab, collabUI, roomRecovery = null, lostRoomRecovery = null, receivingRoom = false;
+let cloudLocalError=null;
+let account = null, workspaceMode = 'local', cloudTemplates = [], accountUI, workspaceLocked = true, identityTask = null;
+const cloud = createCloudWorkspace({
+  draftStore:createPersistentDraftStore(),
+  onStatus(state, message, detail) {
+    if(workspaceMode!=='cloud'||activeRoom)return;
+    renderCloudSaveStatus(state,message,detail);accountUI?.update();
+  },
+  onIdentityLost() {setWorkspaceLock(true);queueMicrotask(()=>refreshAccount().catch(()=>{}));}
+});
+function setWorkspaceLock(locked, message='正在确认账号和读取空间…') {
+  if(!locked&&workspaceMode==='cloud'&&!activeRoom&&cloud.getSaveState().conflict)return showCloudConflict();
+  workspaceLocked=locked;document.title=locked?'Flowline 流线':`${doc.name} · Flowline 流线`;document.body.classList.toggle('workspace-locked',locked);$('#app').inert=locked;$('#modal').inert=locked;
+  let overlay=$('#workspace-lock');if(!overlay){overlay=document.createElement('div');overlay.id='workspace-lock';overlay.setAttribute('role','status');document.body.append(overlay);}
+  overlay.replaceChildren();overlay.hidden=!locked;
+  const text=document.createElement('p');text.textContent=message;overlay.append(text);
+}
+setWorkspaceLock(true);
+
+const inputColor = value => value.length===4 ? '#' + [...value.slice(1)].map(c=>c+c).join('') : value.slice(0,7);
+const coord = value => Math.min(100000, Math.max(-100000, value));
+let documents = [], currentId, storageBlocked = false, clipboard = null, toastTimer, loadNotice = '';
+try {
+  const raw = localStorage.getItem(KEY);
+  if (raw) {
+    const data = JSON.parse(raw);
+    if (!Array.isArray(data.documents) || data.documents.length > 200) throw new Error('无效的工作台文件');
+    documents = data.documents.map(validateDiagram);
+    if (new Set(documents.map(d=>d.id)).size !== documents.length) throw new Error('文件编号重复');
+    currentId = data.currentId;
+  }
+} catch { storageBlocked = true; loadNotice = '本地存储读取失败，原数据已保留。请导出新内容备份，或在其他浏览器继续。'; }
+if (!documents.length) documents = [createDiagram('flow')];
+if (!documents.some(d=>d.id===currentId)) currentId = documents[0].id;
+let doc = documents.find(d=>d.id===currentId);
+let enhancedUI, templateUI, aiUI, modelSettingsUI, workspaceLibraryUI, outlineUI, navigationUI, collabLibraryUI;
+const histories = new Map();
+function history() { if(!histories.has(doc.id)) histories.set(doc.id,{undo:[],redo:[],snapshot:JSON.stringify(doc)});return histories.get(doc.id); }
+function toast(message) { clearTimeout(toastTimer);$('#modal-notice')?.remove();$('#toast').textContent=message;$('#toast').classList.add('visible');if($('#modal').open){const notice=document.createElement('p');notice.id='modal-notice';notice.className='modal-notice';notice.setAttribute('role','status');notice.textContent=message;$('#modal-content .modal-header')?.after(notice);}toastTimer=setTimeout(()=>{$('#toast').classList.remove('visible');$('#modal-notice')?.remove();},5000); }
+function persist() {
+  if(activeRoom)return commitRoom();
+  if(workspaceMode==='cloud'){
+    try {cloudLocalError=null;cloud.enqueue(workspaceSnapshot());renderCloudSaveStatus();return true;}
+    catch(error){cloudLocalError=error;$('#save-status').textContent=error.message||'云端保存失败，请导出备份';$('#save-status').classList.add('save-error');toast($('#save-status').textContent);accountUI?.update();return false;}
+  }
+  if(storageBlocked){$('#save-status').textContent='保存不可用，请导出备份';$('#save-status').classList.add('save-error');return false;}
+  try {documents.forEach(validateDiagram);localStorage.setItem(KEY,JSON.stringify({version:1,currentId:doc.id,documents}));$('#save-status').innerHTML=icon('check')+'已保存到此浏览器';$('#save-status').classList.remove('save-error');return true;}
+  catch(error) {$('#save-status').textContent='自动保存失败，请导出备份';$('#save-status').classList.add('save-error');toast(error.name==='QuotaExceededError'?'存储空间不足，请先导出 JSON 备份。':`无法保存：${error.message}`);return false;}
+}
+function commit({inspector=true}={}) {
+  if(activeRoom){const saved=commitRoom();if(inspector&&!document.activeElement?.closest?.('#inspector-content'))renderInspector();return saved;}
+  const h=history(); if(JSON.stringify(doc)===h.snapshot)return;
+  h.undo.push(h.snapshot); if(h.undo.length>80)h.undo.shift();h.redo=[];
+  doc.updatedAt=new Date().toISOString();h.snapshot=JSON.stringify(doc);persist();updateChrome();if(inspector)renderInspector();
+}
+function saveWorkspace() {if(typeof outlineUI!=='undefined'&&outlineUI?.hasPending()){const subject=account?.subject,documentId=doc.id;return outlineUI.flush().then(ok=>ok&&subject===account?.subject&&documentId===doc.id?saveWorkspace():false).catch(error=>{toast(error.message);return false;});}
+  // Roll back pointer previews before an editor can commit a history snapshot.
+  canvas.cancelAction();enhancedUI?.suspend();
+  const field=document.activeElement;
+  if(field?.matches('#document-name, #inspector-content input, #inspector-content textarea, #inspector-content select'))field.blur();
+  commit();if(activeRoom){if(roomRecovery){toast('有未提交草稿，请先导出或保存私人副本');return false;}collab.flush().then(()=>toast('协作内容已同步')).catch(error=>toast(error.message));return !roomRecovery;}const saved=persist();if(saved){if(workspaceMode==='cloud')cloud.retry().then(()=>toast('已保存到私有云空间')).catch(error=>toast(error.message));else toast('已保存到此浏览器');}return saved;
+}
+async function restore(direction) {enhancedUI?.suspend();canvas.cancelAction();if(activeRoom){if(!canEdit())return;try{await collab[direction]();updateChrome();}catch(error){toast(error.message);}return;}const h=history(), stack=h[direction];if(!stack.length)return;(direction==='undo'?h.redo:h.undo).push(h.snapshot);doc=JSON.parse(stack.pop());documents[documents.findIndex(d=>d.id===doc.id)]=doc;h.snapshot=JSON.stringify(doc);canvas.setDocument(doc);persist();updateChrome();}
+const canvas = new DiagramCanvas($('#canvas'),{onChange:()=>commit(),onSelection:()=>{if(!receivingRoom)renderInspector();updateChrome();collab?.setPresence({selection:[...canvas.selectedNodes,...canvas.selectedEdges]});},onEdit:openEdit,onQuickAdd:event=>enhancedUI?.quickAdd(event),onContextMenu:event=>enhancedUI?.contextMenu(event),onFormatPainted:()=>enhancedUI?.updatePainter(),onViewport:v=>{$('#zoom-value').textContent=Math.round(v.zoom*100)+'%';enhancedUI?.positionEditor();},onStatus:toast});
+history();canvas.setDocument(doc,{fit:true});persist();updateChrome();
+function updateChrome() {
+  if(document.activeElement!==$('#document-name'))$('#document-name').value=doc.name;$('#document-type').textContent=doc.kind==='mind'?'思维导图':'流程图';$('#counts').textContent=`${doc.nodes.length} 个图形 · ${doc.edges.length} 条连线`;
+  const s=canvas.getSelection(), count=s.nodes.length+s.edges.length;
+  $('#selection-status').innerHTML=count?`已选择 ${s.nodes.length} 个图形、${s.edges.length} 条连线`:'按住空格拖动画布<span class="status-divider"></span>⌘ / Ctrl + 滚轮缩放';
+  $('[data-action="undo"]').disabled=activeRoom?!collab?.canUndo():!history().undo.length;$('[data-action="redo"]').disabled=activeRoom?!collab?.canRedo():!history().redo.length;
+  $('[data-action="delete"]').disabled=!count;$('[data-action="duplicate"]').disabled=!s.nodes.length;
+  document.title=`${doc.name} · Flowline 流线`;const saveEntry=$('[data-action="save-status"]');if(saveEntry)saveEntry.hidden=workspaceMode!=='cloud'||!!activeRoom;applyRoomReadOnly();collabUI?.update();updateRecoveryEntry();navigationUI?.update();outlineUI?.update();
+}
+function switchDoc(id, fit=true) {if(typeof outlineUI!=='undefined'&&outlineUI?.hasPending()){const subject=account?.subject,documentId=doc.id;return outlineUI.flush().then(ok=>ok&&subject===account?.subject&&documentId===doc.id?switchDoc(id,fit):false).catch(error=>{toast(error.message);return false;});}if(activeRoom)return leaveRoom().then(()=>switchDoc(id,fit)).catch(error=>toast(error.message));enhancedUI?.suspend();commit();doc=documents.find(d=>d.id===id);if(!doc)return;history();canvas.setDocument(doc,{fit});canvas.setSelection();setLibrary(doc.kind);persist();updateChrome();closeModal();}
+function addDocument(template) {if(typeof outlineUI!=='undefined'&&outlineUI?.hasPending()){const subject=account?.subject,documentId=doc.id;return outlineUI.flush().then(ok=>ok&&subject===account?.subject&&documentId===doc.id?addDocument(template):false).catch(error=>{toast(error.message);return false;});}
+  if(activeRoom)return leaveRoom().then(()=>addDocument(template)).catch(error=>{toast(error.message);return false;});
+  if(documents.length>=200){toast('最多保存 200 份文件，请导出备份后删除不需要的文件。');return false;}
+  const next=typeof template==='string'?createDiagram(template):instantiateTemplate(validateDiagram(template));
+  const base=next.name;let suffix=2;while(documents.some(d=>d.name===next.name))next.name=base.slice(0,110)+' '+suffix++;
+  canvas.cancelAction();enhancedUI?.suspend();commit();
+  const previous=doc;documents.push(next);doc=next;
+  if(!persist()){doc=previous;documents.pop();return false;}
+  history();canvas.setDocument(doc,{fit:true});canvas.setSelection();setLibrary(doc.kind);updateChrome();closeModal();setTool('select');
+  if(next.kind==='mind'&&next.nodes.length===1){canvas.setSelection([next.nodes[0].id]);$('#canvas').focus();openEdit({type:'node',id:next.nodes[0].id});}
+  toast(`已创建${next.kind==='mind'?'思维导图':'流程图'}`);return true;
+}
+function applyAiDiagram(next, sourceSnapshot) {
+  if(!canEdit())return false;
+  canvas.cancelAction();enhancedUI?.suspend();
+  if(!sourceSnapshot||doc.id!==sourceSnapshot.id||JSON.stringify(doc)!==JSON.stringify(sourceSnapshot)){toast('原图已发生变化，请重新生成或保存为新文件');return false;}
+  const validated=validateDiagram(next);validated.id=doc.id;validated.name=doc.name;validated.updatedAt=doc.updatedAt;
+  if(JSON.stringify(validated)===JSON.stringify(validateDiagram(doc))){toast('预览与当前图相同，没有需要应用的修改');return false;}
+  if(activeRoom)return applyRoomAiDiagram(validated,sourceSnapshot);
+  const previous=doc, index=documents.findIndex(item=>item.id===doc.id), h=history();
+  validated.updatedAt=new Date().toISOString();doc=validated;documents[index]=doc;
+  // Validate/queue the complete batch before consuming undo. Cloud status remains
+  // pending until the server acknowledges; network failures keep this edit in memory.
+  if(!persist()){doc=previous;documents[index]=previous;return false;}
+  h.undo.push(h.snapshot);if(h.undo.length>80)h.undo.shift();h.redo=[];h.snapshot=JSON.stringify(doc);
+  canvas.setDocument(doc,{fit:true});canvas.setSelection();setLibrary(doc.kind);updateChrome();renderInspector();
+  closeModal();toast('AI 修改已应用，点击撤销可一次恢复原图');return true;
+}
+
+
+function flushEditors() {
+  canvas.cancelAction();enhancedUI?.suspend();
+  const field=document.activeElement;
+  if(field?.matches('#document-name, #inspector-content input, #inspector-content textarea, #inspector-content select'))field.blur();
+  commit();
+}
+async function applyDocumentChange(next, sourceSnapshot, {message='修改已应用，可撤销',fit=false}={}) {
+  if(!canEdit())return false;
+  flushEditors();
+  if(!sourceSnapshot||doc.id!==sourceSnapshot.id||JSON.stringify(doc)!==JSON.stringify(sourceSnapshot))throw new Error('文件已变化，请重新预览后应用');
+  const validated=validateDiagram(next);validated.id=doc.id;
+  if(JSON.stringify(validated)===JSON.stringify(doc)){toast('与当前内容相同，无需恢复');return false;}
+  if(activeRoom){await collab.applySnapshot(sourceSnapshot,validated);roomRecovery=null;canvas.setDocument(doc,{fit});updateChrome();return true;}
+  const previous=doc,index=documents.findIndex(item=>item.id===doc.id),h=history();
+  validated.updatedAt=new Date().toISOString();
+  validateWorkspace({...workspaceSnapshot(),documents:documents.map(item=>item.id===doc.id?validated:item)});
+  doc=validated;documents[index]=doc;
+  if(!persist()){doc=previous;documents[index]=previous;return false;}
+  h.undo.push(h.snapshot);if(h.undo.length>80)h.undo.shift();h.redo=[];h.snapshot=JSON.stringify(doc);
+  canvas.setDocument(doc,{fit});setLibrary(doc.kind);updateChrome();renderInspector();toast(message);return true;
+}
+async function restoreDeletedFile(value) {
+  if(workspaceMode!=='cloud'||activeRoom||workspaceLocked)throw new Error('请先返回私人空间');
+  const subject=account?.subject;flushEditors();await cloud.flush();
+  if(subject!==account?.subject||workspaceMode!=='cloud'||activeRoom||workspaceLocked)throw new Error('空间已变化，请重新恢复');
+  const restored=validateDiagram(value);
+  if(documents.some(item=>item.id===restored.id))throw new Error('文件已恢复，请从“我的文件”打开');
+  restored.updatedAt=new Date().toISOString();
+  const candidate=validateWorkspace({...workspaceSnapshot(),documents:[...documents,restored],currentId:restored.id});
+  cloud.enqueue(candidate);documents.push(restored);
+  doc=restored;history();canvas.setDocument(doc,{fit:true});canvas.setSelection();setLibrary(doc.kind);updateChrome();closeModal();
+  try{await cloud.flush();toast('文件已从回收站恢复，可继续编辑');}catch(error){toast('恢复尚未保存，当前内容已保留：'+error.message);throw error;}return true;
+}
+
+async function applyRoomAiDiagram(next,sourceSnapshot){
+  try{await collab.applySnapshot(sourceSnapshot,next);roomRecovery=null;canvas.setDocument(doc,{fit:true});closeModal();toast('AI 修改已同步，可撤销自己的这次操作');return true;}
+  catch(error){roomRecovery=collab.getPendingSnapshot?.()||null;toast(error.message);throw error;}
+}
+
+function setTool(tool){if(!canEdit()&&tool==='connect')return;enhancedUI?.suspend();canvas.setFormatPainter?.(null);canvas.setTool(tool);enhancedUI?.updatePainter();$$('[data-tool]').forEach(b=>b.classList.toggle('active',b.dataset.tool===tool));$('#canvas-hint span').textContent=tool==='connect'?'点击起点图形，再点击终点图形':tool==='pan'?'拖动画布查看其他区域':'悬停圆点连接邻近图形 · 双击直接改字';}
+function setLibrary(kind){$$('[data-library]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.library===kind)));$('#flow-library').hidden=kind!=='flow';$('#mind-library').hidden=kind!=='mind';}
+installShapeLibrary();
+function addShape(shape) {if(!canEdit())return;
+  if(!SHAPES.includes(shape))return;
+  if(doc.nodes.length>=1000)return toast('单张画布最多 1000 个图形');
+  const p=canvas.centerPoint(), n=createNode(shape);
+  n.x=coord(Math.round((p.x-n.w/2)/10)*10);n.y=coord(Math.round((p.y-n.h/2)/10)*10);
+  if(!isContainerShape(shape)){let offset=0;while(offset<200&&doc.nodes.some(item=>!isContainerShape(item.shape)&&Math.abs(item.x-n.x)<8&&Math.abs(item.y-n.y)<8)){n.x=coord(n.x+24);n.y=coord(n.y+24);offset+=24;}}
+  doc.nodes.push(n);canvas.setSelection([n.id]);commit();setTool('select');
+}
+function applyEdgePreset(id){if(!canEdit())return;
+  const style=edgePreset(id);if(!style)return;
+  enhancedUI?.suspend();canvas.cancelAction();
+  const ids=new Set(canvas.getSelection().edges);
+  if(ids.size){doc.edges.filter(edge=>ids.has(edge.id)).forEach(edge=>Object.assign(edge,style));canvas.render();commit();toast('已应用连线样式，可撤销');}
+  else{canvas.setConnectionDefaults(style);setTool('connect');const preview=document.querySelector(`[data-edge-preset="${id}"]`);toast(`已选择${preview?.textContent?.trim()||'连线样式'}，依次点击起点和终点`);}
+}
+function reverseEdges(){if(!canEdit())return;
+  enhancedUI?.suspend();canvas.cancelAction();const ids=new Set(canvas.getSelection().edges);
+  doc.edges.filter(edge=>ids.has(edge.id)).forEach(edge=>{[edge.source,edge.target]=[edge.target,edge.source];[edge.sourceSide,edge.targetSide]=[edge.targetSide,edge.sourceSide];});canvas.render();commit();
+}
+function updateEdgeProperty(prop,value){if(!canEdit())return;
+  const allowed={route:EDGE_ROUTES,style:EDGE_STYLES,startArrow:EDGE_ARROWS,endArrow:EDGE_ARROWS};
+  if(prop==='lineWidth'){value=Number(value);if(!Number.isFinite(value)||value<1||value>8)return;}
+  else if(allowed[prop]){if(!allowed[prop].some(([key])=>key===value))return;}
+  else if(prop==='color'){if(!/^#[0-9a-f]{6}$/i.test(value))return;}
+  else if(prop==='label')value=String(value).slice(0,200);
+  else return;
+  const ids=new Set(canvas.getSelection().edges),edges=doc.edges.filter(edge=>ids.has(edge.id));
+  edges.forEach(edge=>edge[prop]=value);canvas.render();commit({inspector:false});
+  const preview=document.querySelector('#edge-style-preview');if(preview&&edges.length)preview.innerHTML=connectionPreview(edges[0],doc.kind,'inspector-line');
+}
+function selectedNodes(){const s=new Set(canvas.getSelection().nodes);return doc.nodes.filter(n=>s.has(n.id));}
+function removeSelected(){if(!canEdit())return;enhancedUI?.suspend();canvas.cancelAction();const s=canvas.getSelection(), ids=new Set(s.nodes);doc.nodes=doc.nodes.filter(n=>!ids.has(n.id));doc.edges=doc.edges.filter(e=>!ids.has(e.source)&&!ids.has(e.target)&&!s.edges.includes(e.id));canvas.setSelection();commit();}
+function copySelection(){const nodes=selectedNodes();if(!nodes.length)return false;const ids=new Set(nodes.map(n=>n.id));clipboard=clone({nodes,edges:doc.edges.filter(e=>ids.has(e.source)&&ids.has(e.target))});return true;}
+function pasteSelection(){if(!canEdit())return;if(!clipboard)return toast('请先选择图形并复制');if(doc.nodes.length+clipboard.nodes.length>1000||doc.edges.length+clipboard.edges.length>3000)return toast('超出画布容量');const map=new Map(),nodes=clipboard.nodes.map(n=>{const id=uid();map.set(n.id,id);return {...clone(n),id,x:coord(n.x+30),y:coord(n.y+30)};});doc.nodes.push(...nodes);doc.edges.push(...clipboard.edges.map(e=>({...clone(e),id:uid(),source:map.get(e.source),target:map.get(e.target)})));clipboard.nodes=clone(nodes);clipboard.edges=clone(doc.edges.filter(e=>nodes.some(n=>n.id===e.source)&&nodes.some(n=>n.id===e.target)));canvas.setSelection(nodes.map(n=>n.id));commit();}
+function addBranch(sibling=false){if(!canEdit())return;
+  const selected=selectedNodes()[0];if(!selected)return toast('先选择一个主题，再添加分支');if(doc.nodes.length>=1000||doc.edges.length>=3000)return toast('超出画布容量');
+  let parent=selected;if(sibling){const edge=doc.edges.find(e=>e.target===selected.id);parent=doc.nodes.find(n=>n.id===edge?.source);if(!parent)return toast('中心主题没有同级主题，请添加子主题');}
+  const outgoing=doc.edges.find(e=>e.source===parent.id),incoming=doc.edges.find(e=>e.target===parent.id);
+  const left=outgoing?outgoing.sourceSide==='left':incoming?.targetSide==='right';
+  const children=doc.edges.filter(e=>e.source===parent.id&&e.sourceSide===(left?'left':'right')).map(e=>doc.nodes.find(n=>n.id===e.target)).filter(Boolean);
+  const x=left?parent.x-278:parent.x+parent.w+110;let y=children.length?Math.max(...children.map(n=>n.y+n.h))+38:parent.y;
+  while(doc.nodes.some(n=>!isContainerShape(n.shape)&&x<n.x+n.w+12&&x+168+12>n.x&&y<n.y+n.h+12&&y+72>n.y)) y+=90;
+  if(x<-100000||x>100000||y>100000)return toast('当前位置空间不足，请先整理主题布局');
+  const n=createNode('round',coord(x),coord(y),{label:'新主题',w:168,h:60,fill:parent.fill==='#7864d9'?'#f0edff':parent.fill,stroke:parent.stroke==='#7864d9'?'#aa9be1':parent.stroke,textColor:'#39415d'});
+  doc.nodes.push(n);doc.edges.push(createEdge(parent.id,n.id,{sourceSide:left?'left':'right',targetSide:left?'right':'left',route:'curve',color:n.stroke}));canvas.focusElements({nodes:[n.id]});commit();openEdit({type:'node',id:n.id});
+}
+function layoutMind(){if(!canEdit())return false;
+  if(doc.kind!=='mind'){toast('整理主题布局用于思维导图');return false;}
+  let next;
+  try{
+    next=clone(doc);
+    const children=new Map(next.nodes.map(n=>[n.id,[]])),targeted=new Set();next.edges.forEach(e=>{children.get(e.source)?.push(e.target);targeted.add(e.target);});
+    const roots=next.nodes.filter(n=>!targeted.has(n.id));if(!roots.length&&next.nodes.length)roots.push(next.nodes[0]);
+    const byId=new Map(next.nodes.map(n=>[n.id,n])),visited=new Set();let row=0;
+    function walk(id,depth){if(visited.has(id))return null;visited.add(id);const n=byId.get(id);if(!n)return null;const ys=(children.get(id)||[]).map(c=>walk(c,depth+1)).filter(v=>v!==null);n.x=depth*300;n.y=ys.length?(ys[0]+ys.at(-1))/2:row++*110;return n.y;}
+    roots.forEach(n=>{walk(n.id,0);row++;});next.nodes.filter(n=>!visited.has(n.id)).forEach(n=>walk(n.id,0));
+    // Translate oversized layouts first, compressing spacing only when the full
+    // coordinate range is needed. Clamping individual nodes would stack branches.
+    for(const [axis,size] of [['x','w'],['y','h']]){
+      if(!next.nodes.length)continue;
+      const low=Math.min(...next.nodes.map(n=>n[axis])),high=Math.max(...next.nodes.map(n=>n[axis])),padding=Math.max(...next.nodes.map(n=>n[size]));
+      if(low>=-100000&&high+padding<=100000)continue;
+      const span=high-low,available=200000-padding,scale=Math.min(1,available/(span||1)),origin=-100000+(available-span*scale)/2;
+      next.nodes.forEach(n=>{n[axis]=Math.round((origin+(n[axis]-low)*scale)*1000)/1000;});
+    }
+    next.edges.forEach(e=>Object.assign(e,{route:'curve',sourceSide:'right',targetSide:'left'}));next=validateDiagram(next);
+  }catch(error){toast(`无法整理主题布局：${error.message}`);return false;}
+  if(JSON.stringify(next)===JSON.stringify(doc)){toast('主题布局无需调整');return false;}
+  if(activeRoom){doc=next;if(!commitRoom())return false;}
+  else{
+    const previous=doc,index=documents.findIndex(item=>item.id===doc.id),h=history();
+    next.updatedAt=new Date().toISOString();doc=next;documents[index]=next;
+    // As with AI batches, validate/queue persistence before consuming undo or redo.
+    if(!persist()){doc=previous;documents[index]=previous;return false;}
+    h.undo.push(h.snapshot);if(h.undo.length>80)h.undo.shift();h.redo=[];h.snapshot=JSON.stringify(doc);
+  }
+  canvas.setDocument(doc,{fit:true});updateChrome();renderInspector();toast('已整理主题布局');return true;
+}
+const COLORS=['#ffffff','#f0edff','#e8f4ef','#fff4df','#fce7e7','#e5efff','#7864d9','#218579'];
+function renderInspector(){
+  if(receivingRoom&&document.activeElement?.closest?.('#inspector-content'))return;
+  const nodes=selectedNodes(),edge=doc.edges.find(e=>canvas.getSelection().edges.includes(e.id));
+  $('#inspector-heading').textContent=nodes.length?(nodes.length>1?`图形 · ${nodes.length} 项`:'图形样式'):edge?'连线样式':'画布';
+  const el=$('#inspector-content');
+  if(nodes.length){const n=nodes[0];el.innerHTML=`<div class="inspector-section"><label class="field">图形类型<select data-prop="shape" aria-label="图形类型">${shapeOptions(n.shape)}</select></label>${isContainerShape(n.shape)?'<p class="panel-note">布局底板始终位于图形下方。拖动标题或边缘移动底板；内部图形独立编辑。</p>':''}</div><div class="inspector-section"><label class="field-label" for="node-label">文字内容${nodes.length>1?'（应用到所选图形）':''}</label><textarea id="node-label" data-prop="label" rows="3" maxlength="2000">${esc(n.label)}</textarea></div><div class="inspector-section"><div class="section-title">填充颜色</div><div class="color-swatches">${COLORS.map(c=>`<button class="swatch ${c.toLowerCase()===n.fill.toLowerCase()?'active':''}" style="--swatch:${c}" data-fill="${c}" aria-label="填充 ${c}" title="${c}"></button>`).join('')}</div><div class="color-input-row"><input type="color" data-prop="fill" value="${inputColor(n.fill)}" aria-label="自定义填充颜色"><span>自定义颜色</span></div></div><div class="inspector-section"><div class="section-title">文字与边框</div><div class="field-grid"><label class="field">字号<select data-prop="fontSize" aria-label="字号">${[...new Set([10,12,14,15,16,18,20,24,28,32,40,48,64,72,n.fontSize])].sort((a,b)=>a-b).map(size=>`<option value="${size}" ${n.fontSize===size?'selected':''}>${size} px</option>`).join('')}</select></label><label class="field">字重<select data-prop="bold" aria-label="字重"><option value="false" ${!n.bold?'selected':''}>常规</option><option value="true" ${n.bold?'selected':''}>加粗</option></select></label><label class="field">文字颜色<input type="color" data-prop="textColor" aria-label="文字颜色" value="${inputColor(n.textColor)}"></label><label class="field">边框颜色<input type="color" data-prop="stroke" aria-label="边框颜色" value="${inputColor(n.stroke)}"></label></div></div><div class="inspector-section"><div class="section-title">大小与位置</div><div class="field-grid">${[['w','宽度'],['h','高度'],['x','X 坐标'],['y','Y 坐标']].map(([key,label])=>`<label class="field">${label}<input type="number" data-prop="${key}" aria-label="${label}" value="${Math.round(n[key])}" ${['w','h'].includes(key)?`min="${key==='h'?24:40}" max="4000"`:'min="-100000" max="100000"'}></label>`).join('')}</div></div>${doc.kind==='mind'?'<div class="inspector-section"><button class="button full primary-soft" data-action="child">添加子主题</button><button class="button full" data-action="sibling">添加同级主题</button></div>':''}<div class="inspector-actions"><button class="button" data-action="duplicate">${icon('copy')}复制</button><button class="button danger" data-action="delete">${icon('trash')}删除</button></div>`;
+  }else if(edge){el.innerHTML=edgeInspector(edge,doc.kind,canvas.getSelection().edges.length>1)+`<div class="inspector-actions"><button class="button danger" data-action="delete">${icon('trash')}删除连线</button></div>`;
+  }else{el.innerHTML=`<div class="empty-inspector"><div class="node-preview"><svg viewBox="0 0 140 100"><path d="M30 25h80v50H30z" fill="#f0edff" stroke="#a69adf" stroke-width="1.5"/><circle cx="30" cy="25" r="3" fill="white" stroke="#7864d9"/><circle cx="110" cy="25" r="3" fill="white" stroke="#7864d9"/><circle cx="30" cy="75" r="3" fill="white" stroke="#7864d9"/><circle cx="110" cy="75" r="3" fill="white" stroke="#7864d9"/><path d="m86 56 18 12-8 2-3 8z" fill="#5264d9" stroke="white" stroke-width="2"/></svg></div><h3>每个想法，都有形状</h3><p>选中图形或连线<br>在这里调整文字和样式</p></div><div class="inspector-section canvas-summary"><div class="section-title">当前画布</div><dl><div><dt>类型</dt><dd>${doc.kind==='mind'?'思维导图':'流程图'}</dd></div><div><dt>图形</dt><dd>${doc.nodes.length} 个</dd></div><div><dt>连线</dt><dd>${doc.edges.length} 条</dd></div></dl>${doc.kind==='mind'?'<button class="button full" data-action="layout">整理主题布局</button>':''}</div><div class="inspector-section"><div class="section-title">顺手的小技巧</div><div class="shortcut-list"><div class="shortcut-row"><span>移动画布</span><kbd>空格 + 拖动</kbd></div><div class="shortcut-row"><span>多选图形</span><kbd>Shift + 点击</kbd></div><div class="shortcut-row"><span>精细微调</span><kbd>方向键 1 px</kbd></div><div class="shortcut-row"><span>水平 / 垂直拖动</span><kbd>Shift + 拖动</kbd></div><div class="shortcut-row"><span>撤销操作</span><kbd>⌘ / Ctrl Z</kbd></div><div class="shortcut-row"><span>适应画布</span><kbd>F</kbd></div></div><button class="text-button" data-action="help">查看全部快捷键</button></div>`;}
+  applyRoomReadOnly();
+}
+function updateProperty(prop,value){if(!canEdit())return;if(prop==='shape'&&!SHAPES.includes(value))return;const numeric=['x','y','w','h','fontSize'];if(numeric.includes(prop)){value=Number(value);const min=prop==='h'?24:prop==='w'?40:prop==='fontSize'?10:-100000,max=['w','h'].includes(prop)?4000:prop==='fontSize'?72:100000;if(!Number.isFinite(value)||value<min||value>max){toast(`请输入 ${min} 到 ${max} 之间的数值`);renderInspector();return;}}if(prop==='bold')value=value==='true';selectedNodes().forEach(n=>n[prop]=value);canvas.render();commit({inspector:prop==='shape'});}
+let lastFocus;
+function showModal(html,compact=false){enhancedUI?.suspend();const modal=$('#modal');lastFocus=document.activeElement;$('#modal-content').innerHTML=html;modal.classList.toggle('compact',compact);modal.classList.remove('template-dialog','ai-dialog','model-settings-dialog','workspace-library-dialog');hydrateIcons(modal);if(!modal.open)modal.showModal();}
+function closeModal(){if($('#modal').open)$('#modal').close();lastFocus?.focus?.();queueMicrotask(()=>collab?.drainRemote());}
+function modalHeader(title,description=''){return `<div class="modal-header"><div><h2>${title}</h2>${description?`<p>${description}</p>`:''}</div><button class="icon-button" data-action="close-modal" aria-label="关闭">${icon('close')}</button></div>`;}
+function preview(d){if(d.nodes.length>80)return `<div class="large-file-thumbnail">${icon(d.kind==='mind'?'branch':'flow')}<span>${d.nodes.length} 个图形</span></div>`;return diagramToSvg(d).replace(/<\?xml[^>]*>/,'').replace(/width="[^"]*"/,'width="100%"').replace(/height="[^"]*"/,'height="100%"');}
+function showTemplates(){templateUI.show();}
+let fileFilters={query:'',kind:'all'};
+function showFiles(){
+  showModal(modalHeader('我的文件',`${documents.length} 份文件，${workspaceMode==='cloud'?'仅当前账号可访问。':'保存在当前浏览器。'}`)+`<div class="modal-body">${workspaceMode==='cloud'&&cloud.getCapabilities?.().history?`<div class="file-manager-links"><span class="file-capacity">${(new TextEncoder().encode(JSON.stringify(workspaceSnapshot())).byteLength/1048576).toFixed(1)} / 32 MiB · 每份文件单独保存</span><button class="button quiet" data-action="trash">${icon('trash')}回收站</button></div>`:''}<div class="template-controls file-controls"><label class="template-search"><span class="sr-only">搜索文件</span><input id="file-search" type="search" aria-label="搜索文件" maxlength="100" placeholder="搜索文件名称…" value="${esc(fileFilters.query)}"></label><label class="template-kind"><select id="file-kind" aria-label="文件类型"><option value="all">全部类型</option><option value="flow">流程图</option><option value="mind">思维导图</option></select></label></div><p id="file-result-count" class="file-result-count" role="status"></p><div class="file-list" id="file-results"></div></div><div class="modal-footer"><span class="muted">${workspaceMode==='cloud'?'同一账号登录后可继续编辑。':'换设备前，记得导出 JSON 备份。'}</span><button class="button primary" data-action="templates">${icon('plus')}新建文件</button></div>`);
+  $('#file-kind').value=fileFilters.kind;
+  $('#file-search').oninput=e=>{fileFilters.query=e.target.value;renderFiles();};
+  $('#file-kind').onchange=e=>{fileFilters.kind=e.target.value;renderFiles();};
+  renderFiles();
+}
+function renderFiles(){
+  const found=documents.filter(d=>(fileFilters.kind==='all'||d.kind===fileFilters.kind)&&d.name.toLocaleLowerCase().includes(fileFilters.query.trim().toLocaleLowerCase())).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
+  $('#file-result-count').textContent=`${found.length} 份文件`;
+  $('#file-results').innerHTML=found.length?found.map(d=>`<div class="file-row ${d.id===doc.id?'current':''}"><button class="file-open" data-open="${esc(d.id)}"><div class="file-thumbnail">${preview(d)}</div><div class="file-info"><h3>${esc(d.name)}${d.id===doc.id?'<span>当前</span>':''}</h3><p>${d.kind==='mind'?'思维导图':'流程图'} · ${d.nodes.length} 个图形 · ${new Date(d.updatedAt).toLocaleDateString('zh-CN')}</p></div></button><div class="file-actions"><button class="icon-button" data-copy-file="${esc(d.id)}" aria-label="复制文件 ${esc(d.name)}" title="复制文件">${icon('copy')}</button><button class="icon-button" data-delete-file="${esc(d.id)}" aria-label="删除文件 ${esc(d.name)}" title="删除文件">${icon('trash')}</button></div></div>`).join(''):`<div class="template-empty"><h3>没有找到匹配的文件</h3><p>试试其他名称，或切换为全部类型。</p></div>`;
+}
+
+function showExport(){showModal(modalHeader('带走你的想法','图片用于分享，JSON 用于备份和继续编辑。')+`<div class="modal-body export-grid">${[['png','PNG 图片','清晰图片，适合文档与分享','image'],['svg','SVG 矢量图','无限放大，文字与线条依然清晰','shapes'],['json','JSON 文件','完整保留图形，随时导入编辑','code']].map(([format,title,desc,i])=>`<button class="export-option" data-export="${format}" aria-label="导出 ${title}"><span class="export-format">${icon(i)}</span><h3>${title}</h3><p>${desc}</p>${icon('download')}</button>`).join('')}</div>`,true);}
+function openEdit({type,id}){if(!canEdit())return;if(enhancedUI)return enhancedUI.edit({type,id});const item=(type==='node'?doc.nodes:doc.edges).find(n=>n.id===id);if(!item)return;showModal(modalHeader(type==='node'?'编辑图形文字':'编辑连线文字')+`<form id="edit-form"><div class="modal-body edit-text"><textarea id="edit-label" aria-label="编辑文字" maxlength="${type==='node'?2000:200}" rows="4">${esc(item.label)}</textarea><p class="muted">支持换行。按 ⌘ / Ctrl + Enter 保存。</p></div><div class="modal-footer"><button type="button" class="button" data-action="close-modal">取消</button><button type="submit" class="button primary">保存文字</button></div></form>`,true);$('#edit-label').focus();$('#edit-label').select();$('#edit-form').onsubmit=e=>{e.preventDefault();item.label=$('#edit-label').value;canvas.render();commit();closeModal();};$('#edit-label').onkeydown=e=>{if((e.metaKey||e.ctrlKey)&&e.key==='Enter'){$('#edit-form').requestSubmit();}};}
+function showHelp(){showModal(modalHeader('把想法连接起来','几个顺手的操作，让绘图更轻松。')+`<div class="modal-body help-grid">${[['选择 / 移动画布 / 连线','V / H / L'],['添加矩形 / 文字 / 便签','R / T / N'],['直接编辑文字','Enter 或双击'],['保存文字 / 换行','Enter / Shift + Enter'],['悬停邻近连接','停留 0.7 秒'],['格式刷','⇧⌘C'],['撤销 / 重做','⌘Z / ⇧⌘Z'],['复制 / 粘贴 / 复制一份','⌘C / ⌘V / ⌘D'],['全选 / 删除','⌘A / Delete'],['微调 1 px / 移动 10 px','方向键 / Shift + 方向键'],['锁定水平或垂直拖动','Shift + 拖动'],['临时自由移动','Alt + 拖动'],['添加子主题 / 同级主题','Tab / Shift + Tab'],['适应画布 / 取消选择','F / Esc'],['平移 / 缩放','空格拖动 / Ctrl + 滚轮']].map(([label,key])=>`<div class="shortcut-row"><span>${label}</span><kbd>${key}</kbd></div>`).join('')}<p class="panel-note">Windows 使用 Ctrl 代替 ⌘。悬停方向圆点会预览并自动连接邻近图形，移开取消；没有目标时点击圆点可快速续接新图形。绘图偏好中可关闭自动连线。拖动接近图形边缘或中线时自动吸附，亮色辅助线表示已对齐。按住 Shift 沿水平或垂直方向移动，Alt 暂停吸附。右键图形可调整层级。保存位置与是否保存成功，请查看文件名下方的状态。导出 JSON 可备份或换设备继续。JSON 为 Flowline 格式，不支持直接导入 ProcessOn / XMind 文件。</p></div>`,true);}
+function download(blob,extension,name=doc.name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name.replace(/[\\/:*?"<>|]/g,'_')+'.'+extension;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}
+async function exportDocument(format){try{if(typeof outlineUI!=='undefined'&&outlineUI?.hasPending()&&await outlineUI.flush()===false)return;enhancedUI?.suspend();commit();const snapshot=clone(doc);if(format==='json')download(new Blob([serializeDiagram(snapshot)],{type:'application/json'}),'json',snapshot.name);else{const svg=diagramToSvg(snapshot);if(format==='svg')download(new Blob([svg],{type:'image/svg+xml;charset=utf-8'}),'svg',snapshot.name);else{const blob=new Blob([svg],{type:'image/svg+xml;charset=utf-8'}),url=URL.createObjectURL(blob);try{const img=new Image();await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=()=>reject(new Error('图片生成失败，请尝试 SVG 导出'));img.src=url;});const factor=Math.min(2,8192/Math.max(img.width,img.height),Math.sqrt(24000000/(img.width*img.height)));const output=document.createElement('canvas');output.width=Math.max(1,Math.round(img.width*factor));output.height=Math.max(1,Math.round(img.height*factor));const ctx=output.getContext('2d');ctx.fillStyle='#ffffff';ctx.fillRect(0,0,output.width,output.height);ctx.drawImage(img,0,0,output.width,output.height);const png=await new Promise(resolve=>output.toBlob(resolve,'image/png'));if(!png)throw new Error('图片过大，请使用 SVG 导出');download(png,'png',snapshot.name);}finally{URL.revokeObjectURL(url);}}}closeModal();toast(`已导出 ${format.toUpperCase()} 文件`);}catch(e){toast(e.message||'导出失败，请重试');}}
+function confirmDeleteFile(id){
+  if(activeRoom)return leaveRoom().then(()=>confirmDeleteFile(id)).catch(error=>toast(error.message));
+  const target=documents.find(d=>d.id===id);if(!target)return;
+  const recoverable=workspaceMode==='cloud'&&cloud.getCapabilities?.().trash;
+  showModal(modalHeader(recoverable?'移入回收站？':'删除这份文件？')+`<div class="modal-body confirm-message">“${esc(target.name)}”${recoverable?'将保留在回收站 30 天，期间可以恢复。':'将从此浏览器移除。建议先导出 JSON 备份。'}</div><div class="modal-footer"><button class="button" data-action="files">取消</button><button class="button danger" id="confirm-delete-file">${recoverable?'移入回收站':'删除文件'}</button></div>`,true);
+  $('#confirm-delete-file').onclick=async()=>{
+    const button=$('#confirm-delete-file'),subject=account?.subject;button.disabled=true;
+    try{
+      if(await outlineUI?.flush()===false)throw new Error('大纲修改尚未应用，请先处理大纲中的提示');flushEditors();if(workspaceMode==='cloud')await cloud.flush();
+      if(subject!==account?.subject||activeRoom)throw new Error('账号或文件环境已变化，请重新操作');
+      const remaining=documents.filter(d=>d.id!==id);if(!remaining.length)remaining.push(createDiagram('blank'));
+      const next=doc.id===id?remaining[0]:doc;
+      if(workspaceMode==='cloud')cloud.enqueue(validateWorkspace({...workspaceSnapshot(),documents:remaining,currentId:next.id}));
+      documents=remaining;histories.delete(id);doc=next;history();canvas.setDocument(doc,{fit:true});setLibrary(doc.kind);
+      if(workspaceMode==='local')persist();updateChrome();
+      if(workspaceMode==='cloud')await cloud.flush();showFiles();toast(recoverable?'已移入回收站，可在“我的文件”中恢复':'文件已删除');
+    }catch(error){if(workspaceMode==='cloud'&&cloud.getError()?.discardable){const confirmed=cloud.discardRejected();replaceWorkspace(confirmed.workspace);showFiles();toast('删除未完成，文件仍在原处：'+error.message);}else toast(error.message);if(button.isConnected)button.disabled=false;}
+  };
+}
+
+const actions={history:()=>activeRoom?collabLibraryUI.show('history'):workspaceLibraryUI.show('history'),trash:()=>workspaceLibraryUI.show('trash'),'save-status':showSaveStatus,'recover-collab':showLostRoomRecovery,collab:()=>collabUI.show(),'collab-files':()=>collabUI.show('list'),account:()=>accountUI.show(),'reverse-edge':reverseEdges,files:showFiles,templates:showTemplates,'ai':()=>aiUI.show(),'ai-expand':()=>aiUI.show('expand'),'ai-review':()=>aiUI.show('review'),export:showExport,help:showHelp,import:()=>$('#import-file').click(),undo:()=>restore('undo'),redo:()=>restore('redo'),duplicate:()=>{if(copySelection())pasteSelection();},delete:removeSelected,connect:()=>setTool('connect'),child:()=>addBranch(),sibling:()=>addBranch(true),layout:layoutMind,fit:()=>canvas.fit(),'zoom-in':()=>canvas.setZoom(canvas.getViewport().zoom*1.2),'zoom-out':()=>canvas.setZoom(canvas.getViewport().zoom/1.2),'zoom-reset':()=>canvas.setZoom(1),'close-modal':closeModal,'toggle-library':()=>{document.body.classList.toggle('library-open');document.body.classList.remove('inspector-open');},'toggle-inspector':()=>{document.body.classList.toggle('inspector-open');document.body.classList.remove('library-open');},'close-panels':()=>document.body.classList.remove('library-open','inspector-open')};
+document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.action)actions[b.dataset.action]?.();else if(b.dataset.tool)setTool(b.dataset.tool);else if(b.dataset.edgePreset)applyEdgePreset(b.dataset.edgePreset);else if(b.dataset.shape)addShape(b.dataset.shape);else if(b.dataset.library)setLibrary(b.dataset.library);else if(b.dataset.fill){updateProperty('fill',b.dataset.fill);renderInspector();}else if(b.dataset.template)addDocument(b.dataset.template);else if(b.dataset.open)switchDoc(b.dataset.open);else if(b.dataset.export)exportDocument(b.dataset.export);else if(b.dataset.deleteFile)confirmDeleteFile(b.dataset.deleteFile);else if(b.dataset.copyFile){if(activeRoom){toast('请先返回私人文件再复制');return;}if(documents.length>=200)return toast('最多保存 200 份文件');const next=clone(documents.find(d=>d.id===b.dataset.copyFile));next.id=uid();next.name=next.name.slice(0,95)+' 副本';next.updatedAt=new Date().toISOString();documents.push(next);persist();showFiles();}});
+document.addEventListener('dragstart',e=>{const shape=e.target.closest('[data-shape]');if(!shape)return;e.dataTransfer.setData('application/x-flowline-shape',shape.dataset.shape);e.dataTransfer.effectAllowed='copy';});
+$('#inspector-content').addEventListener('change',e=>{if(e.target.dataset.prop)updateProperty(e.target.dataset.prop,e.target.value);else if(e.target.dataset.edgeProp)updateEdgeProperty(e.target.dataset.edgeProp,e.target.value);});
+$('#document-name').addEventListener('change',e=>{if(!canEdit())return;doc.name=e.target.value.trim()||'未命名文件';commit();});
+$('#document-name').addEventListener('keydown',e=>{if(e.key==='Enter')e.target.blur();});
+$('#import-file').addEventListener('change',async e=>{const file=e.target.files[0];e.target.value='';if(!file)return;try{if(activeRoom)await leaveRoom();if(file.size>40*1048576)throw new Error('导入文件超过 40 MiB，请拆分后导入');if(documents.length>=200)throw new Error('最多保存 200 份文件');const parsed=JSON.parse(await file.text());if(Array.isArray(parsed?.documents)){importWorkspaceBackup(parsed);return;}const imported=validateDiagram(parsed);imported.id=uid();imported.updatedAt=new Date().toISOString();documents.push(imported);switchDoc(imported.id);toast('导入成功，原有文件仍然保留');}catch(error){toast(error instanceof SyntaxError?'文件不是有效 JSON，请导入 Flowline 导出的文件':error.message);}});
+$('#modal').addEventListener('click',e=>{if(e.target===$('#modal')){const r=$('#modal').getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeModal();}});
+// Capture also reaches the inline editor, whose key handlers stop bubbling.
+document.addEventListener('keydown',e=>{
+  if(workspaceLocked||e.isComposing||$('#modal').open||!(e.metaKey||e.ctrlKey)||e.key.toLowerCase()!=='s')return;
+  e.preventDefault();e.stopPropagation();saveWorkspace();
+},true);
+document.addEventListener('keydown',e=>{
+  if(workspaceLocked||e.isComposing||e.target.closest('input,textarea,select,[contenteditable="true"],.floating-menu')||$('#modal').open)return;
+  const mod=e.metaKey||e.ctrlKey,k=e.key.toLowerCase();
+  if(mod){if(['z','y','c','v','d','a'].includes(k)){e.preventDefault();if(k==='z')restore(e.shiftKey?'redo':'undo');if(k==='y')restore('redo');if(k==='c'&&copySelection())toast('已复制所选图形');if(k==='v')pasteSelection();if(k==='d'&&copySelection())pasteSelection();if(k==='a')canvas.setSelection(doc.nodes.map(n=>n.id),doc.edges.map(n=>n.id));}return;}
+  if(e.altKey)return;
+  if(['Delete','Backspace'].includes(e.key)){e.preventDefault();removeSelected();}else if(e.key==='Escape'){canvas.setSelection();setTool('select');document.body.classList.remove('library-open','inspector-open');}
+  else if(e.key==='Enter'){const s=canvas.getSelection();if(s.nodes.length)openEdit({type:'node',id:s.nodes[0]});else if(s.edges.length)openEdit({type:'edge',id:s.edges[0]});}
+  else if(e.key==='Tab'&&doc.kind==='mind'&&selectedNodes().length&&e.target.closest('#canvas')){e.preventDefault();addBranch(e.shiftKey);}
+  else if(e.key.startsWith('Arrow')&&selectedNodes().length){e.preventDefault();const step=e.shiftKey?10:1;canvas.moveSelection(e.key==='ArrowLeft'?-step:e.key==='ArrowRight'?step:0,e.key==='ArrowUp'?-step:e.key==='ArrowDown'?step:0);}
+  else if(!e.target.closest('button')){if(k==='v')setTool('select');if(k==='h')setTool('pan');if(k==='l')setTool('connect');if(k==='f')canvas.fit();if(k==='r')addShape('rect');if(k==='t')addShape('text');if(k==='n')addShape('note');}
+});
+window.addEventListener('storage',e=>{if(workspaceMode==='local'&&e.key===KEY){storageBlocked=true;if(activeRoom)return;$('#save-status').textContent='另一窗口已修改，请刷新';$('#save-status').classList.add('save-error');toast('另一窗口更新了文件。请先导出当前内容，再刷新同步，避免互相覆盖。');}});
+$('.brand').addEventListener('click',e=>{e.preventDefault();showFiles();});
+function workspaceSnapshot() {return {version:1,currentId:activeRoom?privateDocId:doc.id,documents,templates:cloudTemplates};}
+function renderCloudSaveStatus(state, message, detail=cloud.getSaveState()) {
+  if(workspaceMode!=='cloud'||activeRoom)return;
+  state=state||detail.state||(cloud.hasPending()?'pending':'saved');
+  message=message||detail.message||cloud.getError()?.message;
+  const time=detail.lastSavedAt?new Date(detail.lastSavedAt).toLocaleTimeString('zh-CN',{hour12:false}):'';
+  const pending=cloud.hasPending()||!!cloudLocalError;
+  if(cloudLocalError){state='error';message=cloudLocalError.message;detail={...detail,backupAvailable:false,backupError:'最新修改尚未写入恢复草稿，请下载当前草稿备份'};}
+  if(state==='saved'&&pending){state='pending';message='有修改尚未确认保存';}
+  const label=state==='saved'&&!pending?'已保存到私有云空间'+(time?' · '+time:''):
+    state==='saving'?'正在保存到私有云空间…':message||'有修改待保存';
+  $('#save-status').textContent=label+(pending&&detail.backupAvailable?' · 本标签页草稿已保留':'');
+  $('#save-status').classList.toggle('save-error',state==='error'||!!detail.backupError);
+  $('#save-status').title=detail.backupError?'标签页草稿备份不可用，请导出备份':pending?'关闭标签页前请确认保存成功，或导出备份':'云端已确认本次内容';
+  if($('#save-panel'))renderSavePanel();
+}
+let savePanelBusy=false;
+function showSaveStatus() {
+  if(workspaceMode!=='cloud'||activeRoom)return;
+  canvas.cancelAction();enhancedUI?.suspend();commit();savePanelBusy=false;
+  showModal(modalHeader('保存与恢复','云端确认后才显示已保存；未同步修改可单独备份。')+'<div class="modal-body" id="save-panel"></div>',true);
+  renderSavePanel();
+}
+function exportCloudDraft() {
+  const snapshot=(cloudLocalError?workspaceSnapshot():cloud.getRecovery())||workspaceSnapshot();
+  if(!snapshot)throw new Error('没有可导出的草稿');
+  download(new Blob([JSON.stringify(snapshot,null,2)],{type:'application/json'}),'json','Flowline-未同步空间备份');
+}
+function renderSavePanel() {
+  const panel=$('#save-panel');if(!panel||workspaceMode!=='cloud')return;
+  const state=cloud.getSaveState(),error=cloud.getError(),pending=cloud.hasPending()||!!cloudLocalError,subject=account?.subject;
+  const last=state.lastSavedAt?new Date(state.lastSavedAt).toLocaleString('zh-CN',{hour12:false}):'本次还没有保存确认';
+  panel.innerHTML=`<p role="status">${esc($('#save-status').textContent)}</p><p>最近收到保存确认：${esc(last)}</p>
+    ${pending?`<p>${!cloudLocalError&&state.backupAvailable?'当前修改已保留为本标签页恢复草稿。同账号重新加载时会与云端核对后恢复。':'当前修改仍在页面中，请先导出备份。'}</p><p class="muted">标签页草稿不等同于云端保存。关闭标签页、清除浏览器数据或换设备前，请保存成功或下载备份。</p>`:'<p>当前没有待上传的修改。</p>'}
+    ${state.backupError?'<p class="save-warning" role="alert">标签页草稿备份失败：'+esc(state.backupError)+'。请下载备份后再关闭页面。</p>':''}
+    ${state.recovered?'<p>已找回本标签页上次未同步的修改。</p>':''}
+    ${state.conflict?'<p>另一窗口更新了云端。未同步草稿已单独保留，不会覆盖对方修改。</p>':''}
+    <div class="save-panel-actions"><button class="button primary" id="retry-cloud-save" ${savePanelBusy||state.conflict||error&&!error.retryable?'disabled':''}>${savePanelBusy?'正在确认…':'立即保存 / 重试'}</button><button class="button" id="export-cloud-draft">下载当前草稿备份</button>${state.conflict?'<button class="button" id="resolve-cloud-conflict">处理版本冲突</button>':''}</div>`;
+  $('#retry-cloud-save').onclick=async()=>{
+    if(savePanelBusy)return;savePanelBusy=true;renderSavePanel();
+    try{if(cloudLocalError&&!persist())throw cloudLocalError;await cloud.retry();if(account?.subject===subject)toast('已保存到私有云空间');}
+    catch(error){if(account?.subject===subject)toast(error.message);}
+    finally{savePanelBusy=false;if(account?.subject===subject)renderSavePanel();}
+  };
+  $('#export-cloud-draft').onclick=()=>{if(account?.subject!==subject)return;exportCloudDraft();toast('已下载草稿备份，可通过导入恢复为新副本');};
+  if($('#resolve-cloud-conflict'))$('#resolve-cloud-conflict').onclick=()=>{closeModal();showCloudConflict();};
+}
+function showCloudConflict() {
+  setWorkspaceLock(true,'云端已有其他修改。未同步草稿已保留，先备份再继续，避免覆盖另一窗口。');
+  const overlay=$('#workspace-lock'),subject=account?.subject;
+  const backup=document.createElement('button');backup.className='button primary';backup.textContent='下载未同步草稿';
+  const useRemote=document.createElement('button');useRemote.className='button';useRemote.textContent='已下载备份，使用最新云端版本';useRemote.disabled=true;
+  backup.onclick=()=>{if(account?.subject!==subject)return;exportCloudDraft();useRemote.disabled=false;};
+  useRemote.onclick=async()=>{
+    if(account?.subject!==subject)return;useRemote.disabled=true;backup.disabled=true;
+    try{const loaded=await cloud.discardRecovery();if(account?.subject!==subject)return;replaceWorkspace(loaded.workspace);setWorkspaceLock(false);renderCloudSaveStatus();toast('已载入最新云端版本；备份可导入为独立副本');}
+    catch(error){if(account?.subject!==subject)return;const notice=document.createElement('p');notice.textContent=error.message;overlay.append(notice);useRemote.disabled=false;backup.disabled=false;}
+  };
+  overlay.append(backup,useRemote);
+}
+const templateStorage={
+  getItem(key){return workspaceMode==='cloud'?JSON.stringify({version:1,templates:cloudTemplates}):localStorage.getItem(key);},
+  setItem(key,value){
+    if(workspaceMode==='local'){localStorage.setItem(key,value);return;}
+    const candidate=validateWorkspace({...workspaceSnapshot(),templates:JSON.parse(value).templates});
+    cloud.enqueue(candidate);cloudTemplates=candidate.templates;
+  }
+};
+function replaceWorkspace(next) {
+  cloudLocalError=null;resetRoom();workspaceLibraryUI?.reset();collabLibraryUI?.reset();outlineUI?.reset();navigationUI?.reset();
+  enhancedUI?.finishEdit(false,false);enhancedUI?.closeMenus();canvas.cancelAction();canvas.setFormatPainter(null);aiUI?.reset();templateUI?.reset();
+  if($('#modal').open)$('#modal').close();$('#modal-content').replaceChildren();
+  clipboard=null;histories.clear();fileFilters={query:'',kind:'all'};
+  documents=next.documents.length?clone(next.documents):[createDiagram('blank')];
+  currentId=next.currentId;doc=documents.find(d=>d.id===currentId)||documents[0];currentId=doc.id;
+  cloudTemplates=clone(next.templates||[]);history();canvas.setDocument(doc,{fit:true});canvas.setSelection();setLibrary(doc.kind);updateChrome();renderInspector();
+  $('.local-note span').innerHTML=workspaceMode==='cloud'?'文件和模板仅当前账号可访问<br>云端保存，可导出备份':'内容仅保存在当前浏览器<br>定期导出 JSON 留份备份';
+  accountUI?.update();
+}
+function readLocalWorkspace({includeTemplates=true}={}) {
+  const raw=localStorage.getItem(KEY), data=raw?JSON.parse(raw):{version:1,documents:[],currentId:null};
+  if(!Array.isArray(data.documents)||data.documents.length>200)throw new Error('本地文件格式无效，原数据已保留');
+  const checked=data.documents.map(validateDiagram);
+  if(new Set(checked.map(d=>d.id)).size!==checked.length)throw new Error('本地文件编号重复');
+  return {version:1,documents:checked,currentId:data.currentId||null,templates:includeTemplates?createTemplateStore(localStorage).list():[]};
+}
+async function fetchAccount() {
+  const response=await fetch('/api/account',{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(15000)});
+  const next=await response.json();if(!response.ok)throw new Error(next.error?.message||'暂时无法确认账号');
+  if(typeof next.authenticated!=='boolean'||typeof next.allowed!=='boolean'||(next.authenticated&&typeof next.subject!=='string'))throw new Error('账号信息无效');
+  const roomId=new URLSearchParams(location.search).get('collab');if(roomId&&next.signInUrl){const login=new URL(next.signInUrl,location.origin);login.searchParams.set('return_to','/?collab='+encodeURIComponent(roomId));next.signInUrl=login.pathname+login.search;}return next;
+}
+async function flushBeforeLeaving() {
+  if(typeof outlineUI!=='undefined'&&outlineUI?.hasPending()&&await outlineUI.flush()===false)return false;
+  if(workspaceLocked)return false;
+  if(activeRoom)await leaveRoom();
+  canvas.cancelAction();enhancedUI?.suspend();commit();
+  if(workspaceMode==='cloud'){if(cloudLocalError&&!persist())throw cloudLocalError;await cloud.retry();return true;}
+  return persist();
+}
+async function useCloud() {
+  if(activeRoom)await leaveRoom();
+  if(!account?.allowed)throw new Error('请先登录，并等待好友申请获批');
+  if(workspaceMode==='cloud'){closeModal();return true;}
+  if(!await flushBeforeLeaving())return false;
+  setWorkspaceLock(true);
+  try {const result=await cloud.load(account);workspaceMode='cloud';replaceWorkspace(result.workspace);renderCloudSaveStatus();setWorkspaceLock(false);return true;}
+  catch(error){cloud.reset();setWorkspaceLock(false);throw error;}
+}
+async function useLocal() {
+  if(activeRoom)await leaveRoom();
+  if(workspaceMode==='local'){closeModal();return true;}
+  if(!await flushBeforeLeaving())return false;
+  const next=readLocalWorkspace({includeTemplates:false});cloud.reset();workspaceMode='local';storageBlocked=false;replaceWorkspace(next);persist();return true;
+}
+function exportWorkspace() {
+  if(activeRoom){download(new Blob([serializeDiagram(roomRecovery||doc)],{type:'application/json'}),'json',(roomRecovery||doc).name+' · 协作备份');toast('已导出当前协作图备份；私人空间可返回后另行导出');return true;}
+  canvas.cancelAction();enhancedUI?.suspend();commit();
+  let templates=cloudTemplates, notice='已导出整个空间备份，包含文件与个人模板';
+  if(workspaceMode==='local'){
+    try{templates=createTemplateStore(localStorage).list();}
+    catch{templates=[];notice='已备份当前全部文件；模板库无法读取。';try{const raw=localStorage.getItem(TEMPLATE_KEY);if(raw){download(new Blob([raw],{type:'application/json'}),'json','Flowline-原始模板恢复数据');notice+='原始模板数据已另行导出。';}}catch{notice+='模板原件仍保留在浏览器中。';}}
+  }
+  // Export current memory even when persistence failed; never substitute stale disk data.
+  const snapshot={version:1,currentId:activeRoom?privateDocId:doc.id,documents,templates};
+  download(new Blob([JSON.stringify(snapshot,null,2)],{type:'application/json'}),'json',`Flowline-${workspaceMode==='cloud'?'云端':'本地'}空间备份`);
+  toast(notice);return true;
+}
+function importLocalWorkspace() {
+  if(workspaceMode!=='cloud')throw new Error('请先进入私有云空间');
+  const source=readLocalWorkspace();
+  // Stable IDs make repeated migrations idempotent. Existing cloud versions win.
+  const docs=source.documents.filter(d=>!documents.some(existing=>existing.id===d.id));
+  const templates=source.templates.filter(t=>!cloudTemplates.some(existing=>existing.id===t.id));
+  if(!docs.length&&!templates.length){toast('此浏览器的文件和模板已经迁入，未重复导入');return false;}
+  const candidate=validateWorkspace({...workspaceSnapshot(),documents:[...documents,...docs],templates:[...cloudTemplates,...templates]});
+  const sourceSubject=account.subject, sourceSnapshot=JSON.stringify(workspaceSnapshot());
+  showModal(modalHeader('迁入本浏览器的文件', '本地原件会保留；已有同编号的云端文件不会被覆盖。')+`<div class="modal-body"><p>将向你的私有云空间添加 <strong>${docs.length} 份文件</strong>和 <strong>${templates.length} 个模板</strong>。</p><p class="muted">此操作会把上述内容上传并保存到当前登录账号。</p></div><div class="modal-footer"><button class="button" data-action="account">取消</button><button class="button primary" id="confirm-migrate">确认迁入云端</button></div>`,true);
+  $('#confirm-migrate').onclick=async()=>{
+    const button=$('#confirm-migrate');button.disabled=true;
+    try {
+      if(workspaceMode!=='cloud'||account?.subject!==sourceSubject||JSON.stringify(workspaceSnapshot())!==sourceSnapshot)throw new Error('当前空间已变化，请重新预览迁入内容');
+      cloud.enqueue(candidate);documents=[...documents,...docs];cloudTemplates=[...cloudTemplates,...templates];
+      await cloud.flush();if(button.isConnected)closeModal();toast(`已迁入 ${docs.length} 份文件和 ${templates.length} 个模板，本地原件保留`);
+    } catch(error){toast(error.message);if(button.isConnected)button.disabled=false;}
+  };return false;
+}
+function importWorkspaceBackup(value) {
+  const source=validateWorkspace(value), copies=source.documents.map(d=>instantiateTemplate(d));
+  const existingTemplates=workspaceMode==='cloud'?cloudTemplates:createTemplateStore(localStorage).list();
+  const nextTemplates=[...existingTemplates,...source.templates.map(t=>({...t,id:uid()}))];
+  const candidate=validateWorkspace({...workspaceSnapshot(),documents:[...documents,...copies],templates:nextTemplates});
+  const mode=workspaceMode, subject=account?.subject, sourceSnapshot=JSON.stringify(workspaceSnapshot());
+  const originalLocal=mode==='local'?{workspace:localStorage.getItem(KEY),templates:localStorage.getItem(TEMPLATE_KEY)}:null;
+  showModal(modalHeader('恢复空间备份', '以新副本导入，不覆盖已有文件或模板。')+`<div class="modal-body"><p>添加 ${copies.length} 份文件和 ${source.templates.length} 个模板到${mode==='cloud'?'当前账号的私有云空间':'此浏览器'}。</p></div><div class="modal-footer"><button class="button" data-action="close-modal">取消</button><button class="button primary" id="confirm-backup-import">确认导入备份</button></div>`,true);
+  $('#confirm-backup-import').onclick=async()=>{
+    const button=$('#confirm-backup-import');button.disabled=true;
+    try {
+      if(mode!==workspaceMode||subject!==account?.subject||JSON.stringify(workspaceSnapshot())!==sourceSnapshot)throw new Error('空间已变化，请重新导入');
+      if(mode==='cloud'){cloud.enqueue(candidate);documents=[...documents,...copies];cloudTemplates=nextTemplates;await cloud.flush();}
+      else {
+        // Two legacy keys cannot commit atomically. Roll back both if either fails.
+        const oldDocs=localStorage.getItem(KEY),oldTemplates=localStorage.getItem(TEMPLATE_KEY);
+        if(storageBlocked||oldDocs!==originalLocal.workspace||oldTemplates!==originalLocal.templates)throw new Error('其他窗口已更新本地空间，请先备份当前内容并刷新后重新导入');
+        try{localStorage.setItem(KEY,JSON.stringify(candidate));localStorage.setItem(TEMPLATE_KEY,JSON.stringify({version:1,templates:nextTemplates}));}
+        catch(error){try{oldDocs===null?localStorage.removeItem(KEY):localStorage.setItem(KEY,oldDocs);oldTemplates===null?localStorage.removeItem(TEMPLATE_KEY):localStorage.setItem(TEMPLATE_KEY,oldTemplates);}catch{}throw error;}
+        documents=[...documents,...copies];
+      }
+      if(button.isConnected)closeModal();toast('备份已恢复为独立副本');
+    }catch(error){toast(error.message);if(button.isConnected)button.disabled=false;}
+  };
+}
+function installAccountPanel() {
+  accountUI=installAccountUI({getAccount:()=>account,getMode:()=>workspaceMode,getSaveState:()=>workspaceMode==='cloud'&&!activeRoom?{...cloud.getSaveState(),...(cloudLocalError?{backupAvailable:false,backupError:cloudLocalError.message}:{})}:null,showModal,closeModal,modalHeader,toast,
+    hasPending:()=>!!collab?.hasPending()||(workspaceMode==='cloud'&&(cloud.hasPending()||!!cloudLocalError)),onUseLocal:useLocal,onUseCloud:useCloud,
+    onImportLocal:importLocalWorkspace,onExportWorkspace:exportWorkspace,onConfigureModel:()=>configureModel(),
+    onRetrySave:async()=>{if(activeRoom){await collab.retry();toast('协作内容已同步');}else{if(cloudLocalError&&!persist())throw cloudLocalError;await cloud.retry();toast('已保存到私有云空间');}return true;},
+    onBeforeSignOut:flushBeforeLeaving,onAccountRefresh:refreshAccount});accountUI.update();
+}
+async function initializeAccount() {
+  installAccountPanel();
+  try {
+    account=await fetchAccount();
+    if(account.allowed){const loaded=await cloud.load(account);workspaceMode='cloud';replaceWorkspace(loaded.workspace);renderCloudSaveStatus();}
+  } catch(error){loadNotice='云端空间暂不可用，当前为本地工作台。';toast(loadNotice);}
+  finally{setWorkspaceLock(false);accountUI.update();}
+  const roomId=new URLSearchParams(location.search).get('collab');if(roomId){if(account?.allowed)openRoom(roomId).catch(error=>toast(error.message));else collabUI.show();}
+}
+async function refreshAccount() {
+  if(identityTask)return identityTask;
+  identityTask=(async()=>{
+    const old=account, wasCloud=workspaceMode==='cloud', needsIdentityLock=wasCloud||!!activeRoom||workspaceLocked;
+    let identityChanged=false;
+    if(needsIdentityLock)setWorkspaceLock(true);
+    try {
+      const next=await fetchAccount();
+      const changed=old?.subject!==next.subject||old?.allowed!==next.allowed||(wasCloud&&!cloud.getSnapshot());
+      if(changed){
+        // A new login must never inherit in-memory documents, templates or AI drafts.
+        identityChanged=true;setWorkspaceLock(true);aiUI?.reset();
+        if(lostRoomRecovery?.subject!==next.subject)lostRoomRecovery=null;
+        modelSettingsUI?.reset();workspaceLibraryUI?.reset();collabLibraryUI?.reset();outlineUI?.reset();navigationUI?.reset();
+        cloud.reset();
+        if(next.allowed){const loaded=await cloud.load(next);account=next;workspaceMode='cloud';replaceWorkspace(loaded.workspace);renderCloudSaveStatus();}
+        else{account=next;workspaceMode='local';storageBlocked=false;replaceWorkspace(readLocalWorkspace({includeTemplates:false}));persist();}
+      }
+      account=next;if(lostRoomRecovery?.subject!==next.subject)lostRoomRecovery=null;setWorkspaceLock(false);collab?.resume();updateRecoveryEntry();accountUI?.update();return account;
+    } catch(error){
+      if(needsIdentityLock||identityChanged){setWorkspaceLock(true,'暂时无法确认账号。画布已锁定，恢复连接后重试。');const button=document.createElement('button');button.className='button primary';button.textContent='重新确认账号';button.onclick=()=>refreshAccount();$('#workspace-lock').append(button);}
+      throw error;
+    } finally{identityTask=null;}
+  })();return identityTask;
+}
+window.addEventListener('beforeunload',event=>{if((typeof outlineUI!=='undefined'&&outlineUI?.hasPending())||collab?.hasPending()||roomRecovery||lostRoomRecovery||(workspaceMode==='cloud'&&(cloud.hasPending()||!!cloudLocalError))){event.preventDefault();event.returnValue='';}});
+window.addEventListener('online',()=>{if(workspaceMode==='cloud'&&!workspaceLocked&&cloud.hasPending())cloud.retry().catch(()=>{});});
+window.addEventListener('focus',()=>{if(account)refreshAccount().catch(()=>{});});
+document.addEventListener('visibilitychange',()=>{
+  if((workspaceMode==='cloud'||activeRoom)&&document.hidden){canvas.cancelAction();enhancedUI?.suspend();collab?.pause();setWorkspaceLock(true,'返回后将确认账号…');}
+  else if(!document.hidden&&account)refreshAccount().catch(()=>{});
+});
+
+// Collaboration is a separate editing context: private workspace arrays never
+// contain a room document, including during save, export, or account switches.
+function updateRecoveryEntry(){const button=$('[data-action="recover-collab"]');if(button)button.hidden=!lostRoomRecovery||lostRoomRecovery.subject!==account?.subject;}
+function showLostRoomRecovery(){
+  if(!lostRoomRecovery||lostRoomRecovery.subject!==account?.subject)return;
+  showModal(modalHeader('未同步协作草稿','访问权限已变化，草稿只保留在当前会话；导出后可重新导入编辑。')+'<div class="modal-body"><p>原协作文件不会继续上传。先导出这份修改，避免关闭页面后丢失。</p></div><div class="modal-footer"><button class="button primary" id="export-lost-room">导出未同步草稿</button></div>',true);
+  $('#export-lost-room').onclick=()=>{if(lostRoomRecovery?.subject!==account?.subject)return;const draft=lostRoomRecovery.diagram;download(new Blob([serializeDiagram(draft)],{type:'application/json'}),'json',draft.name+' · 未同步草稿');lostRoomRecovery=null;updateRecoveryEntry();closeModal();toast('已导出草稿，可从导入继续编辑');};
+}
+function canEdit() {return !activeRoom||(['owner','editor'].includes(activeRoom.role)&&!collab?.isHistoryBusy()&&!collab?.isSnapshotBusy?.());}
+function applyRoomReadOnly() {
+  const readOnly=!canEdit();canvas.setReadOnly(readOnly);
+  $('.local-note span').innerHTML=activeRoom?'协作副本仅授权成员可访问<br>私人原件保持独立':workspaceMode==='cloud'?'文件和模板仅当前账号可访问<br>云端保存，可导出备份':'内容仅保存在当前浏览器<br>定期导出 JSON 留份备份';
+  document.body.classList.toggle('collab-readonly',readOnly);
+  $('#document-name').disabled=readOnly;
+  $$('#inspector-content input,#inspector-content textarea,#inspector-content select,#inspector-content button,[data-shape],[data-edge-preset],[data-action="format-painter"],[data-action="arrange"],[data-action="child"],[data-action="sibling"],[data-action="layout"],[data-tool="connect"]').forEach(el=>{el.disabled=readOnly;});
+  $('#canvas-hint span').textContent=collab?.isSnapshotBusy?.()?'正在确认 AI 修改 · 同步完成后可继续编辑':collab?.isHistoryBusy()?'正在确认撤销或重做 · 同步完成后可继续编辑':readOnly?'仅查看 · 可选择图形、平移和缩放 · 修改请保存私人副本':'悬停圆点连接邻近图形 · 双击直接改字';
+  if(readOnly)$$('[data-action="delete"],[data-action="duplicate"],[data-action="undo"],[data-action="redo"]').forEach(el=>el.disabled=true);
+}
+function captureRoomDraft() {
+  canvas.cancelAction();const draft=enhancedUI?.getDraft?.()||clone(doc), field=document.activeElement;
+  if(field?.matches?.('#document-name'))draft.name=field.value.trim()||'未命名文件';
+  if(field?.closest?.('#inspector-content')){
+    const prop=field.dataset?.prop||field.dataset?.edgeProp, ids=new Set(field.dataset?.edgeProp?canvas.getSelection().edges:canvas.getSelection().nodes);
+    if(prop){let value=field.value;if(['x','y','w','h','fontSize','lineWidth'].includes(prop))value=Number(value);if(prop==='bold')value=value==='true';(field.dataset?.edgeProp?draft.edges:draft.nodes).filter(item=>ids.has(item.id)).forEach(item=>item[prop]=value);}
+  }
+  try{return validateDiagram(draft);}catch{return clone(doc);}
+}
+function commitRoom() {
+  if(!activeRoom||!roomBaseline)return false;
+  if(JSON.stringify(doc)===JSON.stringify(roomBaseline))return true;
+  if(!canEdit()){doc=clone(roomBaseline);canvas.setDocument(doc);toast('当前协作图为只读');return false;}
+  const draft=clone(doc);
+  try{collab.commit(roomBaseline,draft);roomRecovery=null;updateChrome();return true;}
+  catch(error){roomRecovery=draft;doc=collab.getDoc()||clone(roomBaseline);roomBaseline=clone(doc);canvas.setDocument(doc);toast(error.message+'；可在协作详情导出未提交草稿');collabUI?.update();return false;}
+}
+function resetRoom() {
+  if(typeof collabLibraryUI!=='undefined')collabLibraryUI?.reset();collab?.reset();collabUI?.reset();activeRoom=null;roomBaseline=null;privateDocId=null;roomRecovery=null;receivingRoom=false;canvas.setReadOnly(false);
+}
+function returnToPrivate() {
+  const id=privateDocId;resetRoom();doc=documents.find(item=>item.id===id)||documents[0];
+  history();canvas.setDocument(doc,{fit:true});canvas.setSelection();setLibrary(doc.kind);updateChrome();renderInspector();
+  const url=new URL(location.href);url.searchParams.delete('collab');window.history.replaceState(null,'',url.pathname+url.search+url.hash);
+  $('#save-status').textContent=workspaceMode==='cloud'?(cloud.hasPending()?'私有文件有修改待保存':'已保存到私有云空间'):'已保存到此浏览器';
+}
+async function leaveRoom({recover=false}={}) {
+  if(!activeRoom)return true;
+  canvas.cancelAction();enhancedUI?.suspend();commitRoom();
+  if(!recover){if(roomRecovery)throw new Error('有未提交草稿，请先在协作详情导出或保存私人副本');await collab.flush();}
+  returnToPrivate();closeModal();return true;
+}
+async function openRoom(id) {
+  if(!account?.allowed)throw new Error('请先登录，并等待好友申请获批');
+  if(activeRoom?.id===id){closeModal();return true;}
+  if(!await flushBeforeLeaving())throw new Error('请先保存当前文件');
+  privateDocId=doc.id;activeRoom={id,name:'协作图',role:'viewer',peers:[],syncState:'loading'};
+  setWorkspaceLock(true,'正在读取协作图…');
+  try{
+    const loaded=await collab.load(id);activeRoom={...activeRoom,...loaded.room};doc=loaded.diagram;roomBaseline=clone(doc);
+    const url=new URL(location.href);url.searchParams.set('collab',id);window.history.replaceState(null,'',url.pathname+url.search+url.hash);
+    canvas.setDocument(doc,{fit:true});canvas.setSelection();setLibrary(doc.kind);closeModal();updateChrome();renderInspector();return true;
+  }catch(error){if(activeRoom)returnToPrivate();throw error;}
+  finally{setWorkspaceLock(false);}
+}
+async function createRoom({name}={}) {
+  if(activeRoom)throw new Error('请先返回私人文件');
+  if(!account?.allowed)throw new Error('请先登录有权限的账号');
+  if(!await flushBeforeLeaving())throw new Error('请先保存当前文件');
+  const subject=account.subject, diagram=clone(doc);diagram.name=String(name||doc.name+' · 协作').trim().slice(0,120);
+  const response=await fetch('/api/collab/rooms',{method:'POST',credentials:'same-origin',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json','X-Flowline-Workspace-Owner':subject},body:JSON.stringify({diagram})});
+  const result=await response.json();if(!response.ok)throw new Error(result.error?.message||'创建协作图失败');
+  if(account?.subject!==subject)throw new Error('账号已切换，请在对应账号的协作列表中查看新文件');
+  if(!result.room?.id)throw new Error('创建结果无效，请先刷新协作列表确认');
+  await openRoom(result.room.id);toast('协作副本已创建，原文件保留。请添加成员后分享链接');return true;
+}
+async function recoverRoomCopy() {
+  const draft=clone(roomRecovery||doc);
+  if(documents.length>=200)throw new Error('私人文件数量已达上限，请先导出 JSON');
+  draft.name=draft.name.slice(0,100)+' · 私人副本';
+  // Persist the recovery before discarding any unsent room state.
+  const copy=instantiateTemplate(draft), previous=workspaceSnapshot();
+  const candidate=validateWorkspace({...previous,currentId:copy.id,documents:[...documents,copy]});
+  if(workspaceMode==='cloud'){cloud.enqueue(candidate);await cloud.flush();}
+  else {if(storageBlocked)throw new Error('本地空间不可写，请先导出 JSON');localStorage.setItem(KEY,JSON.stringify(candidate));}
+  documents=candidate.documents;privateDocId=copy.id;returnToPrivate();closeModal();toast('已保存独立的私人副本');return true;
+}
+function installCollaboration() {
+  collab=createCollabClient({getAccount:()=>account,
+    canApplyRemote:()=>!workspaceLocked&&!document.hidden&&!canvas.action&&!$('#modal').open&&!$('#inline-editor')&&!document.activeElement?.closest?.('#document-name,#inspector-content input,#inspector-content textarea,#inspector-content select'),
+    onDocument(next,{reason}){
+      if(!activeRoom)return;if(reason==='snapshot-applied'||reason==='snapshot-conflict')roomRecovery=null;doc=next;roomBaseline=clone(next);activeRoom.name=next.name;if(reason==='history-conflict')toast('本次撤销已取消，其他成员的修改已保留；撤销历史已重置');
+      receivingRoom=true;try{canvas.setDocument(doc);updateChrome();if(!document.activeElement?.closest?.('#inspector-content'))renderInspector();}finally{receivingRoom=false;}
+    },
+    onStatus(state,message,error){if(!activeRoom)return;activeRoom.syncState=state;activeRoom.error=error||null;$('#save-status').textContent=message;$('#save-status').classList.toggle('save-error',['error','reconnecting'].includes(state));updateChrome();},
+    onPresence(peers){if(activeRoom){activeRoom.peers=peers;collabUI?.update();}},
+    onRole(role,room){if(!activeRoom)return;if(role==='viewer'&&activeRoom.role!=='viewer'){const draft=captureRoomDraft();if(JSON.stringify(draft)!==JSON.stringify(roomBaseline))roomRecovery=draft;enhancedUI?.finishEdit(false,false);}Object.assign(activeRoom,room);applyRoomReadOnly();collabUI?.update();},
+    onAccessLost(error,recovery){
+      const subject=recovery?.subject||account?.subject, draft=activeRoom?captureRoomDraft():recovery?.diagram;
+      const uncommitted=draft&&roomBaseline&&JSON.stringify(draft)!==JSON.stringify(roomBaseline);
+      if(recovery?.hasPending||roomRecovery||uncommitted)lostRoomRecovery={subject,diagram:clone(uncommitted?draft:roomRecovery||recovery.diagram)};
+      if(activeRoom)returnToPrivate();setWorkspaceLock(true,'正在确认账号，已暂停协作访问…');
+      queueMicrotask(async()=>{try{await refreshAccount();if(lostRoomRecovery?.subject===account?.subject)showLostRoomRecovery();else toast(error.message);}catch{ /* Locked until identity is confirmed; recovery remains memory-only. */ }});
+    }
+  });
+  collabUI=installCollabUI({getAccount:()=>account,getRoomState:()=>activeRoom?{...activeRoom,hasPending:!!roomRecovery||collab.hasPending(),error:roomRecovery?'有未提交草稿，请导出或保存私人副本':activeRoom.error}:null,getDoc:()=>doc,showModal,closeModal,modalHeader,toast,
+    onHistory:()=>collabLibraryUI.show('history'),onTrash:()=>collabLibraryUI.show('trash'),onDelete:()=>collabLibraryUI.show('delete'),
+    onCreate:createRoom,onOpen:openRoom,onLeave:()=>leaveRoom(),onRetry:()=>collab.retry(),onRecoverCopy:recoverRoomCopy,
+    onExportRecovery:()=>{download(new Blob([serializeDiagram(roomRecovery||doc)],{type:'application/json'}),'json',(roomRecovery||doc).name+' · 协作备份');toast('已导出当前协作内容');},onOpenAccount:()=>accountUI.show()});
+  $('#modal').addEventListener('close',()=>queueMicrotask(()=>collab.drainRemote()));
+  document.addEventListener('focusout',()=>queueMicrotask(()=>{try{collab.drainRemote();}catch(error){toast(error.message);}}));
+}
+
+enhancedUI=installEnhancements({canvas,getDoc:()=>doc,commit,toast,actions,copySelection,pasteSelection,icon});
+templateUI=installTemplatePicker({storage:templateStorage,getLocation:()=>workspaceMode==='cloud'?'当前账号的云端空间':'此浏览器',getDoc:()=>doc,onCreate:addDocument,showModal,modalHeader,preview,icon,toast});
+function configureModel(options={}) {canvas.cancelAction();enhancedUI?.suspend();commit();modelSettingsUI.show(options);}
+modelSettingsUI=installModelSettingsUI({getAccount:()=>account,showModal,modalHeader,closeModal,toast});
+aiUI=installAiPanel({getAccount:()=>account,onConfigureModel:configureModel,getDoc:()=>doc,getSelection:()=>canvas.getSelection(),onCreate:addDocument,onApply:(next,snapshot)=>{if(!canEdit()){toast('当前协作图只有查看权限，请保存为新文件');return false;}return applyAiDiagram(next,snapshot);},showModal,modalHeader,preview,icon,toast});
+installCollaboration();
+navigationUI=installDiagramNavigation({canvas,getDocument:()=>doc,getScope:()=>`${account?.subject||'browser-local'}:${workspaceMode}:${activeRoom?'room:'+activeRoom.id:'doc:'+doc.id}`,beforeNavigate:async()=>{if(await outlineUI?.flush()===false)return false;flushEditors();return true;},onStatus:toast});
+outlineUI=installOutlineUI({getDocument:()=>doc,getSelection:()=>canvas.getSelection(),canEdit,apply:(next,base)=>applyDocumentChange(next,base),focusNode:id=>navigationUI.focusNode(id),toast});
+workspaceLibraryUI=installWorkspaceLibraryUI({getContext:()=>({subject:account?.subject,id:doc.id,room:!!activeRoom,available:workspaceMode==='cloud'&&!activeRoom&&!!cloud.getCapabilities?.().history}),getDocument:()=>doc,
+  flush:async()=>{if(await outlineUI?.flush()===false)throw new Error('大纲修改尚未应用，请先处理大纲中的提示');flushEditors();if(cloudLocalError&&!persist())throw cloudLocalError;await cloud.flush();},
+  applyVersion:async(next,base)=>{const applied=await applyDocumentChange(next,base,{message:'正在保存恢复后的版本…',fit:true});if(applied)await cloud.flush();return applied;},restoreFile:restoreDeletedFile,showModal,modalHeader,closeModal,toast});
+collabLibraryUI=installCollabLibraryUI({getAccount:()=>account,getRoom:()=>activeRoom,showModal,modalHeader,closeModal,toast,openRoom,
+  prepare:async()=>{if(await outlineUI?.flush()===false)throw new Error('请先处理大纲中的未应用修改');flushEditors();if(roomRecovery)throw new Error('有未提交草稿，请先保存私人副本或导出备份');return collab.prepareVersionRestore();},
+  restoreVersion:async(base,next)=>{if(!canEdit())throw new Error('当前仅可查看协作图');if(await outlineUI?.flush()===false)throw new Error('请先处理大纲中的未应用修改');flushEditors();if(roomRecovery)throw new Error('有未提交草稿，请先保留副本');await collab.restoreVersion(base.diagram,next,{revision:base.revision,generation:base.generation});canvas.setDocument(doc,{fit:true});updateChrome();return true;},
+  deleteRoom:async(base)=>{
+    const id=activeRoom?.id,subject=account?.subject;if(!id||activeRoom.role!=='owner')throw new Error('只有房主可以删除协作文件');
+    if(await outlineUI?.flush()===false)throw new Error('请先处理大纲中的未应用修改');flushEditors();if(roomRecovery)throw new Error('有未提交草稿，请先保留副本');await collab.flush();
+    if(id!==activeRoom?.id||subject!==account?.subject)throw new Error('当前文件或账号已改变');
+    if(JSON.stringify(collab.getDoc())!==JSON.stringify(base.diagram))throw new Error('协作图已有新修改，请刷新预览后再删除');
+    collab.pause();
+    try{
+      const response=await fetch('/api/collab/rooms/'+encodeURIComponent(id),{method:'DELETE',credentials:'same-origin',redirect:'error',cache:'no-store',signal:AbortSignal.timeout(15000),headers:{'Content-Type':'application/json','X-Flowline-Workspace-Owner':subject},body:JSON.stringify({expectedRevision:base.revision,expectedGeneration:base.generation})});
+      const result=await response.json();if(!response.ok)throw new Error(result.error?.message||'删除未确认，请刷新列表后确认');
+      if(subject===account?.subject&&id===activeRoom?.id){returnToPrivate();closeModal();}return true;
+    }finally{if(subject===account?.subject&&id===activeRoom?.id)collab.resume();}
+  }});
+setLibrary(doc.kind);if(loadNotice)toast(loadNotice);
+initializeAccount();
