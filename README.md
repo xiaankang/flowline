@@ -4,7 +4,7 @@
 
 # Flowline 流线
 
-**让想法有结构，让创作有下一步。**
+**把流程画清楚，让想法连起来。**
 
 可自托管的流程图与思维导图工作台<br />
 AI 辅助绘图 · 多人协作 · 自备模型 · Docker 部署
@@ -14,22 +14,49 @@ AI 辅助绘图 · 多人协作 · 自备模型 · Docker 部署
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-43853D?style=flat-square)](#development)
 [![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square)](#quick-start)
 
-[功能亮点](#features) · [快速开始](#quick-start) · [配置 AI](#ai) · [数据与协作](#collaboration) · [参与共建](#contributing)
+[案例预览](#examples) · [功能亮点](#features) · [快速开始](#quick-start) · [配置 AI](#ai) · [数据与协作](#collaboration) · [参与共建](#contributing)
 
 </div>
 
 ---
 
-Flowline 把流程图、思维导图和 AI 辅助整理放在同一个工作台里。你可以从空白画布或模板开始，也可以输入一段描述、粘贴一份大纲，再接着修改生成的图形、文字和连线。
+Flowline 是一款可自托管的绘图工具：用流程图理清步骤，用思维导图展开想法，也能把文字或大纲交给 AI 生成初稿，再逐个修改图形、文字和连线。
 
-适合整理业务流程、规划项目，也适合拆解小说大纲、梳理人物关系和组织创作思路。自己部署、自己管理文件，每位用户都能连接自己的模型服务。
+从业务流程、项目规划，到小说大纲、人物关系，都可以放进同一张画布。支持本地 Docker 部署、独立账号与多人协作，每位用户都能接入自己的模型服务。
 
-> **不配置 AI 也能用。** 手工绘图、模板、保存与协作可独立使用；AI 功能需要你自己的模型服务，项目不提供 API Key 或模型额度。
+<a id="examples"></a>
 
-<p align="center">
-<img src="docs/images/flowchart-preview.svg" alt="创作流程：从想法到大纲，经逻辑检查后开始创作，或返回调整情节" width="100%" />
-<br /><sub>用流程图理清下一步 · 示例由 Flowline 的 SVG 导出功能生成</sub>
-</p>
+## 三个案例，打开就能改
+
+以下是 **Flowline 1.12.1 在本地 Docker 中的实际界面截图**。案例均使用专门编写的演示内容，附有可导入的 JSON；点击图片可查看大图。
+
+### 01 · 产品发布：把判断和回路画清楚
+
+从收集需求到灰度发布、观察指标与复盘；用判断节点标出“通过”和“待完善”，用回路线说明修改后从哪里继续。右侧面板可直接调整所选图形的文字与样式。
+
+[![产品发布流程实际截图，展示判断分支、修改回路、便签与图形属性面板](docs/images/product-release.jpg)](docs/images/product-release.jpg)
+
+[获取这个案例 →](docs/examples/product-release.json)
+
+### 02 · 小说大纲：一边写大纲，一边看全局
+
+以原创演示故事《雾港来信》为例，把世界悬念、人物选择和三卷推进分成三条主线。左侧编辑大纲，右侧查看脑图；选中主题可同步定位，写长后还能折叠分支、搜索情节。
+
+[![小说大纲实际截图，展示文字大纲、三条脑图分支与同步选中的主题](docs/images/story-outline.jpg)](docs/images/story-outline.jpg)
+
+[获取这个案例 →](docs/examples/story-outline.json)
+
+### 03 · 人物关系：把立场、秘密和伏笔连起来
+
+谁在帮助主角，谁在阻拦，谁掌握尚未公开的过去？用颜色区分关系，用双向箭头表达互动，用虚线标出隐藏关联。关系文字和连接方式都可以继续修改。
+
+[![人物关系图实际截图，展示五位角色、关键来信以及曲线、双向箭头和虚线关联](docs/images/character-map.jpg)](docs/images/character-map.jpg)
+
+[获取这个案例 →](docs/examples/character-map.json)
+
+**试用方法**：打开案例文件页，点击右上角 **Download raw file** 下载 JSON，再在 Flowline 顶部选择 **导入**。导入会新建文件，原有文件保留。更多说明见[案例目录](docs/examples/README.md)。
+
+> **不配置 AI 也能用。** 上述案例可直接导入、编辑；手工绘图、模板、保存与协作可独立使用。AI 功能需要你自己的模型服务，项目不提供 API Key 或模型额度。
 
 <a id="features"></a>
 
@@ -46,22 +73,11 @@ Flowline 把流程图、思维导图和 AI 辅助整理放在同一个工作台�
 | **自己的工作台** | Docker 自托管、独立登录、账号私有空间；每人配置自己的模型，导出 SVG、PNG 或 JSON。 |
 | **文件互通** | 导入 / 导出 draw.io，导入 Markdown / TXT 大纲；Flowline 导出的可编辑 PNG 可重新导入继续修改。 |
 
-### 一份大纲，也可以是一张可继续编辑的图
+### 按自己的节奏开始
 
-<p align="center">
-<img src="docs/images/mindmap-preview.svg" alt="小说思维导图：世界与规则、人物与关系、分卷与情节，以及对应的细分主题" width="100%" />
-<br /><sub>用思维导图展开想法 · 示例由 Flowline 的 SVG 导出功能生成</sub>
-</p>
-
-**输入描述或大纲 → 生成图形 → 继续编辑 → 协作与分享。** 也可以直接从模板开始，用拖拽与大纲编辑慢慢完善。
-
-### 试着这样用
-
-| 场景 | 起步方式 |
-| :--- | :--- |
-| 小说创作 | 粘贴“卷 → 章节 → 情节点”大纲生成脑图，用大纲编辑调整层级，折叠暂时不写的分支。 |
-| 产品与运营 | 描述发布、审批或用户转化流程，让 AI 生成初稿，再检查遗漏并逐条采纳建议。 |
-| 学习与项目 | 从模板整理知识或任务，搜索定位节点，邀请朋友编辑或以只读方式查看。 |
+- **已经有内容**：导入 JSON / draw.io，或把 Markdown / TXT 大纲变成脑图。
+- **只有一个想法**：从模板或空白画布开始，也可以用描述让 AI 生成初稿。
+- **需要继续打磨**：改字、拖拽、调整连线，或让 AI 扩展主题、检查遗漏；每条建议先预览，再决定是否采纳。
 
 <a id="quick-start"></a>
 
