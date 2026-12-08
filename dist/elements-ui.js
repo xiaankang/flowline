@@ -24,6 +24,16 @@ export function filteredShapes(query = '', category = 'all') {
 export function shapeOptions(current) {
   return SHAPE_GROUPS.map(group => `<optgroup label="${esc(group.label)}">${SHAPE_CATALOG.filter(item => item.category === group.id).map(item => `<option value="${item.id}" ${item.id === current ? 'selected' : ''}>${esc(item.label)}</option>`).join('')}</optgroup>`).join('');
 }
+export function setShapeDragImage(event, button) {
+  // Capture the visible SVG only. Its isolated paint context (see styles.css)
+  // keeps the native preview clear of the button's background and sibling label.
+  const graphic = button?.querySelector('svg');
+  if (!graphic || typeof event.dataTransfer?.setDragImage !== 'function') return false;
+  const { width, height } = graphic.getBoundingClientRect();
+  if (!width || !height) return false;
+  event.dataTransfer.setDragImage(graphic, width / 2, height / 2);
+  return true;
+}
 export function connectionPreview(edge, kind = 'flow', prefix = 'line-sample') {
   const { lineWidth, dashArray, startArrow, endArrow } = edgeAppearance(edge, kind);
   const color = /^#[\da-f]{3,8}$/i.test(edge.color || '') ? edge.color : '#64719a';
@@ -48,7 +58,7 @@ export function installShapeLibrary() {
       const groupShapes = shapes.filter(shape => shape.category === group.id);
       if (!groupShapes.length) return '';
       return `<details class="shape-group" ${searching || index < 2 ? 'open' : ''}><summary>${esc(group.label)}<span>${groupShapes.length}</span></summary><div class="shape-grid">${groupShapes.map(item => {
-        const node = createNode(item.id, 0, 0, { label: '', fill: '#ffffff', stroke: '#758099' });
+        const node = createNode(item.id, 0, 0, { label: item.id === 'text' ? 'T' : '', fill: '#ffffff', stroke: '#758099', ...(item.id === 'text' ? { fontSize: 64 } : {}) });
         return `<button class="shape-item" draggable="true" data-shape="${item.id}" aria-label="添加${esc(item.label)}" title="${esc(item.label)}：点击添加或拖入画布"><svg viewBox="-10 -10 ${node.w+20} ${node.h+20}" aria-hidden="true">${nodeMarkup(node)}</svg><span>${esc(item.label)}</span></button>`;
       }).join('')}</div></details>`;
     }).join('') : '<p class="shape-empty">没有找到图形，试试“文档”“箭头”或“泳道”。</p>';

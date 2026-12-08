@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { createDiagram, createNode, createEdge, clone, validateDiagram, serializeDiagram } from '../dist/model.js';
+import { createDiagram, createNode, createEdge, clone, validateDiagram, serializeDiagram, isContainerShape } from '../dist/model.js';
 import { validateWorkspace } from '../dist/workspace-schema.js';
 import { createCloudWorkspace } from '../dist/cloud-workspace.js';
 
@@ -22,7 +22,7 @@ function harness(initial){
   const status={textContent:'',classList:{add(){},remove(){}}};
   const c=vm.createContext({doc,documents:[doc],histories:new Map(),activeRoom:null,canEdit:()=>true,
     workspaceMode:'local',cloudLocalError:null,accountUI:null,cloudTemplates:[],storageBlocked:false,KEY:'workspace',enhancedUI:null,
-    document:{activeElement:null},$:()=>status,clone,validateDiagram,icon:()=>'',
+    document:{activeElement:null},$:()=>status,clone,validateDiagram,isContainerShape,icon:()=>'',
     localStorage:{setItem:(key,value)=>stored.set(key,value)},toast:message=>notices.push(message),
     updateChrome(){},renderInspector(){},renderCloudSaveStatus(){},
     canvas:{doc,cancelAction(){},setDocument(value){this.doc=value;renders.push(value);}},
@@ -118,4 +118,8 @@ test('room layouts use the collaboration commit and never write private history 
     assert.equal(h.notices.includes('已整理主题布局'),!reject);
     if(reject)assert.deepEqual(clone(c.doc),source);else assertBounded(c.doc);
   }
+});
+
+test('legacy mind layout refuses locked positions with a clear route to previewed layout',()=>{
+  const source=graph(3);source.nodes[1].locked=true;const h=harness(source);assert.equal(h.c.layoutMind(),false);assert.deepEqual(h.c.doc,source);assert.match(h.notices.at(-1),/自动排版/);
 });

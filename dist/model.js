@@ -1,3 +1,4 @@
+import { pathBlocked, routeAround, simplifyPath, pathWithJumps, cubicMidpoint, curveSegmentsThrough } from './connector-routing.js';
 // The portable document format shared by storage, the editor and SVG export.
 import { SHAPE_CATALOG, SHAPE_GROUPS } from './shape-catalog.js';
 export { SHAPE_CATALOG, SHAPE_GROUPS };
@@ -279,6 +280,25 @@ function color(value, fallback) {
   if (typeof value !== 'string' || !/^#(?:[0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(value)) throw new Error('颜色必须使用十六进制格式');
   return value;
 }
+function nodeExtras(node) {
+  const extra = {};
+  if (node.parentId !== undefined && node.parentId !== '') { if(typeof node.parentId !== 'string' || node.parentId.length > 128)throw new Error('容器编号无效');extra.parentId=node.parentId; }
+  for(const key of ['locked','isGroup'])if(node[key]!==undefined){if(typeof node[key]!=='boolean')throw new Error('图形状态无效');if(node[key])extra[key]=true;}
+  if(extra.isGroup&&!isContainerShape(node.shape))throw new Error('分组必须使用容器图形');
+  return extra;
+}
+function edgeExtras(edge) {
+  const extra = {};
+  if(edge.waypoints!==undefined){if(!Array.isArray(edge.waypoints)||edge.waypoints.length>64)throw new Error('一条连线最多支持 64 个折点');if(edge.waypoints.length)extra.waypoints=edge.waypoints.map(p=>{if(!p||!Number.isFinite(p.x)||!Number.isFinite(p.y)||Math.abs(p.x)>100000||Math.abs(p.y)>100000)throw new Error('连线折点无效');return {x:p.x,y:p.y};});}
+  for(const key of ['labelOffsetX','labelOffsetY'])if(edge[key]!==undefined){if(!Number.isFinite(edge[key])||Math.abs(edge[key])>100000)throw new Error('连线文字位置无效');if(edge[key])extra[key]=edge[key];}
+  for(const key of ['autoRoute','lineJump'])if(edge[key]!==undefined){if(typeof edge[key]!=='boolean')throw new Error('连线状态无效');if(edge[key])extra[key]=true;}
+  return extra;
+}
+function validateParents(nodes){
+  const byId=new Map(nodes.map(n=>[n.id,n]));
+  for(const node of nodes){const seen=new Set([node.id]);let current=node,depth=0;while(current.parentId){const parent=byId.get(current.parentId);if(!parent||!isContainerShape(parent.shape))throw new Error('图形引用了不存在的容器');if(seen.has(parent.id)||++depth>32)throw new Error('容器不能循环嵌套，最多支持 32 层');seen.add(parent.id);current=parent;}}
+}
+
 export function validateDiagram(data) {
   object(data, '文件');
   if (data.version !== 1) throw new Error('文件版本不受支持，请导入 Flowline 导出的 JSON 文件');
@@ -293,14 +313,15 @@ export function validateDiagram(data) {
   };
   const nodes = data.nodes.map(node => {
     object(node, '图形');
-    return { id: uniqueId(node.id, '图形标识'), shape: choice(node.shape, SHAPES, '图形类型'), x: numeric(node.x, '横坐标', -100000, 100000), y: numeric(node.y, '纵坐标', -100000, 100000), w: numeric(node.w, '宽度', 40, 4000, 168), h: numeric(node.h, '高度', 24, 4000, 64), label: string(node.label, '图形文字', 4000, ''), fill: color(node.fill, DEFAULTS.fill), stroke: color(node.stroke, DEFAULTS.stroke), textColor: color(node.textColor, DEFAULTS.textColor), fontSize: numeric(node.fontSize, '字号', 10, 72, 15), bold: node.bold === true };
+    return { id: uniqueId(node.id, '图形标识'), shape: choice(node.shape, SHAPES, '图形类型'), x: numeric(node.x, '横坐标', -100000, 100000), y: numeric(node.y, '纵坐标', -100000, 100000), w: numeric(node.w, '宽度', 40, 4000, 168), h: numeric(node.h, '高度', 24, 4000, 64), label: string(node.label, '图形文字', 4000, ''), fill: color(node.fill, DEFAULTS.fill), stroke: color(node.stroke, DEFAULTS.stroke), textColor: color(node.textColor, DEFAULTS.textColor), fontSize: numeric(node.fontSize, '字号', 10, 72, 15), bold: node.bold === true, ...nodeExtras(node) };
   });
+  validateParents(nodes);
   const nodeIds = new Set(nodes.map(n => n.id));
   const edges = data.edges.map(edge => {
     object(edge, '连线');
     const id = uniqueId(edge.id, '连线标识');
     if (!nodeIds.has(edge.source) || !nodeIds.has(edge.target)) throw new Error('连线引用了不存在的图形');
-    return { id, source: edge.source, target: edge.target, sourceSide: choice(edge.sourceSide, SIDES, '连线起点', 'bottom'), targetSide: choice(edge.targetSide, SIDES, '连线终点', 'top'), label: string(edge.label, '连线文字', 500, ''), color: color(edge.color, '#9197aa'), style: choice(edge.style, ['solid', 'dashed', 'dotted', 'dashdot'], '线条样式', 'solid'), route: choice(edge.route, ['orthogonal', 'curve', 'straight'], '连线类型', 'orthogonal'), lineWidth: numeric(edge.lineWidth, '线条粗细', 1, 8, 1.8), startArrow: choice(edge.startArrow, ARROWS, '起点箭头', 'auto'), endArrow: choice(edge.endArrow, ARROWS, '终点箭头', 'auto') };
+    return { id, source: edge.source, target: edge.target, sourceSide: choice(edge.sourceSide, SIDES, '连线起点', 'bottom'), targetSide: choice(edge.targetSide, SIDES, '连线终点', 'top'), label: string(edge.label, '连线文字', 500, ''), color: color(edge.color, '#9197aa'), style: choice(edge.style, ['solid', 'dashed', 'dotted', 'dashdot'], '线条样式', 'solid'), route: choice(edge.route, ['orthogonal', 'curve', 'straight'], '连线类型', 'orthogonal'), lineWidth: numeric(edge.lineWidth, '线条粗细', 1, 8, 1.8), startArrow: choice(edge.startArrow, ARROWS, '起点箭头', 'auto'), endArrow: choice(edge.endArrow, ARROWS, '终点箭头', 'auto'), ...edgeExtras(edge) };
   });
   const date = typeof data.updatedAt === 'string' && Number.isFinite(Date.parse(data.updatedAt)) ? new Date(data.updatedAt).toISOString() : new Date().toISOString();
   return { version: 1, id: string(data.id, '文件标识', 128), name: string(data.name, '文件名称', 120, '未命名画布'), kind: choice(data.kind, ['flow', 'mind'], '画布类型', 'flow'), nodes, edges, updatedAt: date };
@@ -518,12 +539,24 @@ function midpoint(points) {
   return points[0];
 }
 
-export function edgeGeometry(edge, nodes) {
+function baseEdgeGeometry(edge, nodes) {
   const source = nodes.find(n => n.id === edge.source), target = nodes.find(n => n.id === edge.target);
   if (!source || !target) return { d: '', labelX: 0, labelY: 0 };
   const ss = edge.sourceSide || 'bottom', ts = edge.targetSide || 'top';
   const a = nodeAnchor(source, ss), b = nodeAnchor(target, ts), av = vectors[ss], bv = vectors[ts];
-  if (edge.route === 'straight') return { d: `M ${num(a.x)} ${num(a.y)} L ${num(b.x)} ${num(b.y)}`, labelX: num((a.x + b.x) / 2), labelY: num((a.y + b.y) / 2) };
+  if (edge.waypoints?.length) {
+    const points = [a, ...edge.waypoints, b];
+    if (edge.route === 'curve') {
+      const segments = curveSegmentsThrough(points, av, bv);
+      const segmentHandles = segments.map(({ a, c, d, b }) => cubicMidpoint(a, c, d, b));
+      const middle = segments.length / 2;
+      const center = Number.isInteger(middle) ? points[middle] : segmentHandles[Math.floor(middle)];
+      return { d: `M ${num(a.x)} ${num(a.y)}` + segments.map(({ c, d, b }) => ` C ${num(c.x)} ${num(c.y)} ${num(d.x)} ${num(d.y)} ${num(b.x)} ${num(b.y)}`).join(''), labelX: center.x, labelY: center.y, editPoints: points, segmentHandles };
+    }
+    const center = midpoint(points);
+    return { d: points.map((p, i) => `${i ? 'L' : 'M'} ${num(p.x)} ${num(p.y)}`).join(' '), labelX: center.x, labelY: center.y, points };
+  }
+  if (edge.route === 'straight') return { points: [a,b], d: `M ${num(a.x)} ${num(a.y)} L ${num(b.x)} ${num(b.y)}`, labelX: num((a.x + b.x) / 2), labelY: num((a.y + b.y) / 2) };
   if (edge.route === 'curve') {
     let gap = Math.max(48, Math.min(180, (Math.abs(a.x - b.x) + Math.abs(a.y - b.y)) * 0.45));
     // Facing ports have only the gap between them available for their handles.
@@ -531,7 +564,8 @@ export function edgeGeometry(edge, nodes) {
     if (av.x && av.x === -bv.x && (b.x - a.x) * av.x > 0) gap = Math.min(gap, Math.abs(b.x - a.x) / 2);
     if (av.y && av.y === -bv.y && (b.y - a.y) * av.y > 0) gap = Math.min(gap, Math.abs(b.y - a.y) / 2);
     const c = { x: a.x + av.x * gap, y: a.y + av.y * gap }, d = { x: b.x + bv.x * gap, y: b.y + bv.y * gap };
-    return { d: `M ${num(a.x)} ${num(a.y)} C ${num(c.x)} ${num(c.y)} ${num(d.x)} ${num(d.y)} ${num(b.x)} ${num(b.y)}`, labelX: num((a.x + 3 * c.x + 3 * d.x + b.x) / 8), labelY: num((a.y + 3 * c.y + 3 * d.y + b.y) / 8) };
+    const center = cubicMidpoint(a, c, d, b);
+    return { d: `M ${num(a.x)} ${num(a.y)} C ${num(c.x)} ${num(c.y)} ${num(d.x)} ${num(d.y)} ${num(b.x)} ${num(b.y)}`, labelX: num(center.x), labelY: num(center.y), editPoints: [a, b], segmentHandles: [center] };
   }
   const gap = 24;
   const aa = portStub(a, av, target), bb = portStub(b, bv, source);
@@ -547,14 +581,29 @@ export function edgeGeometry(edge, nodes) {
     else if (ss === ts) { const y = av.y > 0 ? Math.max(aa.y, bb.y) + gap : Math.min(aa.y, bb.y) - gap; middle = [{ x: aa.x, y }, { x: bb.x, y }]; }
     else { const x = Math.max(source.x + source.w, target.x + target.w) + 40; middle = [{ x, y: aa.y }, { x, y: bb.y }]; }
   } else middle = av.x ? [{ x: bb.x, y: aa.y }] : [{ x: aa.x, y: bb.y }];
-  const points = safeOrthogonalPoints(a, aa, middle, bb, b, source, target, av, bv);
+  let points = safeOrthogonalPoints(a, aa, middle, bb, b, source, target, av, bv), routingFailed=false;
+  if(edge.autoRoute){
+    const obstacles=nodes.filter(n=>n.id!==source.id&&n.id!==target.id&&!isContainerShape(n.shape)&&n.shape!=='text');
+    if(pathBlocked(points,obstacles)){
+      const detour=routeAround(aa,bb,[...obstacles,source,target]);
+      if(detour&&!pathBlocked([a,...detour,b],obstacles))points=simplifyPath([a,...detour,b]);else routingFailed=true;
+    }
+  }
   const center = midpoint(points);
-  return { d: points.map((p, i) => `${i ? 'L' : 'M'} ${num(p.x)} ${num(p.y)}`).join(' '), labelX: num(center.x), labelY: num(center.y) };
+  return { d: points.map((p, i) => `${i ? 'L' : 'M'} ${num(p.x)} ${num(p.y)}`).join(' '), labelX: num(center.x), labelY: num(center.y), points, routingFailed };
+}
+
+export function edgeGeometry(edge,nodes){const geometry=baseEdgeGeometry(edge,nodes);return {...geometry,labelX:Number(geometry.labelX)+(edge.labelOffsetX||0),labelY:Number(geometry.labelY)+(edge.labelOffsetY||0)};}
+export function edgeGeometries(doc){
+  const values=doc.edges.map(edge=>({edge,...edgeGeometry(edge,doc.nodes)}));
+  const segments=values.flatMap(value=>(value.points||[]).slice(1).map((point,i)=>({id:value.edge.id,line:[value.points[i],point]})));
+  for(const value of values)if(value.edge.lineJump&&value.points)value.d=pathWithJumps(value.points,segments.filter(segment=>segment.id!==value.edge.id).map(segment=>segment.line));
+  return values;
 }
 
 export function diagramToSvg(input) {
   const doc = validateDiagram(input);
-  const geometry = doc.edges.map(edge => ({ edge, ...edgeGeometry(edge, doc.nodes) }));
+  const geometry = edgeGeometries(doc);
   // A curve may bow outside the nodes. Include its control hull and label in
   // the export bounds so edges cannot disappear at the image boundary.
   const exportItems = [...doc.nodes];

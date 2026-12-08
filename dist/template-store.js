@@ -55,7 +55,7 @@ export function instantiateTemplate(diagram, { name } = {}) {
     id,
     name: name === undefined ? source.name : metadataText(name, '文件名称', 120, { required: true }),
     updatedAt: new Date().toISOString(),
-    nodes: source.nodes.map(node => ({ ...node, id: nodeIds.get(node.id) })),
+    nodes: source.nodes.map(node => ({ ...node, id: nodeIds.get(node.id), ...(node.parentId?{parentId:nodeIds.get(node.parentId)}:{}) })),
     edges: source.edges.map(edge => ({ ...edge, id: freshId(used), source: nodeIds.get(edge.source), target: nodeIds.get(edge.target) })),
   };
 }

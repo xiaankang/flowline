@@ -28,3 +28,5 @@ backups/
 # User-model encryption keys and backup sidecars
 model-config-key
 *.model-config-key
+dist/vendor-elk.js
+dist/vendor-compression.js

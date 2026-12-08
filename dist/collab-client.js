@@ -3,6 +3,19 @@ import { applyDiagramDiff, materializeCollabDocument, encodeBase64, decodeBase64
 
 const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
 const noop = () => {};
+const OPTIONAL_FIELDS = ['parentId', 'locked', 'isGroup', 'waypoints', 'labelOffsetX', 'labelOffsetY', 'autoRoute', 'lineJump'];
+const optionalFieldKey = (type, id, key) => JSON.stringify([type, id, key]);
+function changedOptionalFields(base, next) {
+  const changed = new Set();
+  for (const type of ['nodes', 'edges']) {
+    const before = new Map(base[type].map(item => [item.id, item]));
+    for (const item of next[type]) {
+      const previous = before.get(item.id); if (!previous) continue;
+      for (const key of OPTIONAL_FIELDS) if (JSON.stringify(previous[key]) !== JSON.stringify(item[key])) changed.add(optionalFieldKey(type, item.id, key));
+    }
+  }
+  return changed;
+}
 export class CollabError extends Error {
   constructor(code, message, options = {}) { super(message); this.name = 'CollabError'; this.code = code; Object.assign(this, options); }
 }
@@ -121,31 +134,42 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
     } else emit(session, 'error', error.message, error);
     throw error;
   }
-  function protectHistory(session, touched, labels, destructiveLabels = new Set()) {
+  function protectHistory(session, touched, labels, destructiveLabels = new Set(), optionalFields = new Set()) {
     for (const item of [...session.undo.undoStack, ...session.undo.redoStack]) {
-      if ([...(item.meta.get('structure') || [])].some(id => touched.has(id)) || [...(item.meta.get('restoreLabels') || [])].some(id => labels.has(id)) || [...(item.meta.get('sensitiveLabels') || [])].some(id => destructiveLabels.has(id))) item.meta.set('protected', true);
+      if ([...(item.meta.get('structure') || [])].some(id => touched.has(id)) || [...(item.meta.get('restoreLabels') || [])].some(id => labels.has(id)) || [...(item.meta.get('sensitiveLabels') || [])].some(id => destructiveLabels.has(id)) || [...(item.meta.get('optionalFields') || [])].some(key => optionalFields.has(key))) item.meta.set('protected', true);
     }
   }
   function noteRemoteTransaction(session, transaction) {
     if (transaction.origin !== session.remoteOrigin) return;
-    const roots = new Map([['nodes', session.ydoc.getMap('nodes')], ['edges', session.ydoc.getMap('edges')]]), touched = new Set(), labels = new Set(), destructiveLabels = new Set();
+    const roots = new Map([['nodes', session.ydoc.getMap('nodes')], ['edges', session.ydoc.getMap('edges')]]), touched = new Set(), labels = new Set(), destructiveLabels = new Set(), optionalFields = new Set();
     const touch = (type, id, label, entity, destructive = false) => {
       touched.add(`${type}:${id}`); if (label) labels.add(`${type}:${id}`); if (destructive) destructiveLabels.add(`${type}:${id}`);
       if (type === 'edges' && entity instanceof Y.Map) for (const endpoint of ['source', 'target']) if (typeof entity.get(endpoint) === 'string') touched.add(`nodes:${entity.get(endpoint)}`);
+      // A peer's new/edited member depends on its containers. Undo must not
+      // remove a group underneath that member and silently strip membership.
+      if (type === 'nodes' && entity instanceof Y.Map) {
+        const seen = new Set(); let parent = entity.get('parentId');
+        while (typeof parent === 'string' && !seen.has(parent)) {
+          seen.add(parent); touched.add(`nodes:${parent}`); parent = roots.get('nodes').get(parent)?.get('parentId');
+        }
+      }
     };
     // Materialized before/after JSON misses remote edits that were reverted
     // before polling. Yjs still changes the underlying field/character identity.
     // Observe actual changed types before deciding whether undo is safe.
     for (const [changed, keys] of transaction.changed) {
       for (const [type, root] of roots) {
-        if (changed === root) { for (const id of keys) if (typeof id === 'string') touch(type, id, true, root.get(id), true); continue; }
+        if (changed === root) { for (const id of keys) if (typeof id === 'string') { touch(type, id, true, root.get(id), true); for (const key of OPTIONAL_FIELDS) optionalFields.add(optionalFieldKey(type, id, key)); } continue; }
         const text = changed instanceof Y.Text && changed._item?.parentSub === 'label';
         const entity = text ? changed._item.parent : changed;
         const deletedText = text && (transaction.changedParentTypes.get(changed) || []).some(event => event.target === changed && event.delta?.some(part => part.delete > 0));
-        if (entity instanceof Y.Map && entity._item?.parent === root) touch(type, entity._item.parentSub, text || keys.has('label'), entity, deletedText || (!text && keys.has('label')));
+        if (entity instanceof Y.Map && entity._item?.parent === root) {
+          touch(type, entity._item.parentSub, text || keys.has('label'), entity, deletedText || (!text && keys.has('label')));
+          if (!text) for (const key of keys) if (OPTIONAL_FIELDS.includes(key)) optionalFields.add(optionalFieldKey(type, entity._item.parentSub, key));
+        }
       }
     }
-    protectHistory(session, touched, labels, destructiveLabels);
+    protectHistory(session, touched, labels, destructiveLabels, optionalFields);
   }
   function sensitiveLabels(base, next, allChanges = false) {
     const result = new Set();
@@ -172,6 +196,10 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
         touched.add(`${type}:${id}`);
         if (previous.get(id)?.label !== next.get(id)?.label) labels.add(`${type}:${id}`);
         if (type === 'edges') for (const edge of [previous.get(id), next.get(id)]) if (edge) { touched.add(`nodes:${edge.source}`); touched.add(`nodes:${edge.target}`); }
+        if (type === 'nodes') for (const [item, map] of [[previous.get(id), previous], [next.get(id), next]]) {
+          const seen = new Set(); let parent = item?.parentId;
+          while (parent && !seen.has(parent)) { seen.add(parent); touched.add(`nodes:${parent}`); parent = map.get(parent)?.parentId; }
+        }
       }
     }
     protectHistory(session, touched, new Set());
@@ -213,7 +241,7 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
         // still-current item would then remove a required graph field entirely.
         // Protect only metadata/entity fields, not root entities or Y.Text.
         const required = parent === meta || (parent instanceof Y.Map && (parent._item?.parent === nodes || parent._item?.parent === edges));
-        if (required && parent._map.get(item.parentSub) === item) {
+        if (required && !OPTIONAL_FIELDS.includes(item.parentSub) && parent._map.get(item.parentSub) === item) {
           session.historyBlocked?.push(item); return false;
         }
         return true;
@@ -290,6 +318,7 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
           if (item) {
             item.meta.set('structure', new Set([...snapshotWrite.changes.added, ...snapshotWrite.changes.removed]));
             item.meta.set('sensitiveLabels', snapshotWrite.sensitiveLabels);
+            item.meta.set('optionalFields', snapshotWrite.optionalFields);
             if (snapshotWrite.versionRestore) {
               item.meta.set('versionRestore', true); item.meta.set('restoreLabels', snapshotWrite.restoreLabels);
             }
@@ -366,7 +395,7 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
     const changes = applyDiagramDiff(session.ydoc, base, next, session.localOrigin);
     if (changes.changed) {
       const item = session.undo.undoStack.at(-1);
-      if (item) { item.meta.set('structure', new Set([...changes.added, ...changes.removed])); item.meta.set('sensitiveLabels', sensitiveLabels(base, next)); }
+      if (item) { item.meta.set('structure', new Set([...changes.added, ...changes.removed])); item.meta.set('sensitiveLabels', sensitiveLabels(base, next)); item.meta.set('optionalFields', changedOptionalFields(base, next)); }
       session.undo.stopCapturing(); publish(session, false, 'commit');
     }
     drainRemote(); return snapshot(session);
@@ -401,7 +430,7 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
         bytes = Y.encodeStateAsUpdate(candidate, vector);
       } finally { candidate.destroy(); }
       if (!changes.changed) return snapshot(session);
-      const operation = { bytes, changes, next: copy(next), revision: session.revision, accepted: false, conflict: null, versionRestore: restoring, sensitiveLabels: sensitiveLabels(base, next), restoreLabels: restoring ? sensitiveLabels(base, next, true) : new Set() };
+      const operation = { bytes, changes, next: copy(next), revision: session.revision, accepted: false, conflict: null, versionRestore: restoring, sensitiveLabels: sensitiveLabels(base, next), restoreLabels: restoring ? sensitiveLabels(base, next, true) : new Set(), optionalFields: changedOptionalFields(base, next) };
       session.snapshotWrite = operation;
       await flush(); assertActive(session);
       if (operation.conflict) throw operation.conflict;
@@ -418,10 +447,13 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
     while (stack.at(-1)?.meta.get('protected')) {
       const protectedItem = stack.pop(); skipped = true;
       if (protectedItem.meta.get('versionRestore')) { emit(session, 'synced', '已跳过包含同伴后续修改的恢复，未撤销更早的操作'); return null; }
+      if (protectedItem.meta.get('optionalFields')?.size) { emit(session, 'synced', '已跳过包含同伴后续修改的操作，未撤销更早的操作'); return null; }
     }
     if (skipped) emit(session, 'pending', '已跳过包含同伴后续修改的操作，避免撤销他人内容');
     if (!stack.length) return null;
-    if (stack.at(-1).meta.get('structure')?.size || stack.at(-1).meta.get('versionRestore') || stack.at(-1).meta.get('sensitiveLabels')?.size) return guardedHistory(session, direction, stack.at(-1));
+    // Optional geometry can legitimately disappear on undo, but only after
+    // checking remote writes and committing against that same revision.
+    if (stack.at(-1).meta.get('structure')?.size || stack.at(-1).meta.get('versionRestore') || stack.at(-1).meta.get('sensitiveLabels')?.size || stack.at(-1).meta.get('optionalFields')?.size) return guardedHistory(session, direction, stack.at(-1));
     return applyHistory(session, direction);
   }
   function applyHistory(session, direction) {
@@ -439,6 +471,7 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
     if (other.length && metadata) other.at(-1).meta.set('structure', metadata);
     if (other.length && versionRestore) { other.at(-1).meta.set('versionRestore', true); other.at(-1).meta.set('restoreLabels', restoreLabels); }
     if (other.length && labels) other.at(-1).meta.set('sensitiveLabels', labels);
+    if (other.length && performed?.meta.get('optionalFields')) other.at(-1).meta.set('optionalFields', performed.meta.get('optionalFields'));
     // Children of an intentionally removed entity may also hit the filter;
     // the parent deletion is valid and must not be reported as a conflict.
     const blocked = session.historyBlocked.some(item => !item.parent._item?.deleted && item.parent._map.get(item.parentSub) === item);

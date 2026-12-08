@@ -151,7 +151,11 @@ export function applyOutlineOperation(document, operation) {
     next.edges = next.edges.filter(edge => !deleted.has(edge.source) && !deleted.has(edge.target));
     focusId = parentId || siblings[position + 1] || siblings[position - 1] || null;
   } else fail('不支持的大纲操作。');
-  layoutOutline(next);
+  if(next.nodes.some(n=>n.locked||n.parentId||n.isGroup)) {
+    // Preserve manually arranged groups and locked positions during outline edits.
+    const existing=new Set(document.nodes.map(n=>n.id));let bottom=Math.max(0,...next.nodes.filter(n=>existing.has(n.id)).map(n=>n.y+n.h))+48;
+    for(const created of next.nodes.filter(n=>!existing.has(n.id))){created.x=0;created.y=bottom;bottom+=created.h+48;}
+  } else layoutOutline(next);
   return { document: validateDiagram(next), focusId };
 }
 

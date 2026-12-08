@@ -1,8 +1,9 @@
 import * as Y from './vendor-yjs.js';
 import { validateDiagram } from './model.js';
 
-const NODE_FIELDS = ['shape', 'x', 'y', 'w', 'h', 'label', 'fill', 'stroke', 'textColor', 'fontSize', 'bold'];
-const EDGE_FIELDS = ['source', 'target', 'sourceSide', 'targetSide', 'label', 'color', 'style', 'route', 'lineWidth', 'startArrow', 'endArrow'];
+const NODE_FIELDS = ['shape', 'x', 'y', 'w', 'h', 'label', 'fill', 'stroke', 'textColor', 'fontSize', 'bold', 'parentId', 'locked', 'isGroup'];
+const EDGE_FIELDS = ['source', 'target', 'sourceSide', 'targetSide', 'label', 'color', 'style', 'route', 'lineWidth', 'startArrow', 'endArrow', 'waypoints', 'labelOffsetX', 'labelOffsetY', 'autoRoute', 'lineJump'];
+const OPTIONAL = new Set(['parentId','locked','isGroup','waypoints','labelOffsetX','labelOffsetY','autoRoute','lineJump']);
 const META_FIELDS = ['version', 'id', 'name', 'kind', 'updatedAt'];
 const invalid = message => Object.assign(new Error(message || '协作图数据无效'), { code: 'collab_invalid' });
 const staleText = () => Object.assign(new Error('文字已被更新，当前输入已保留，请重新确认后提交'), { code: 'stale_text' });
@@ -20,15 +21,15 @@ function fields(map, allowed, label = false) {
 function entity(map, id, allowed) {
   fields(map, [...allowed, '_order'], true);
   for (const key of allowed) {
-    if (key === 'label') continue;
-    const type = key === 'bold' ? 'boolean' : ['x', 'y', 'w', 'h', 'fontSize', 'lineWidth'].includes(key) ? 'number' : 'string';
+    if (key === 'label' || (OPTIONAL.has(key) && !map.has(key))) continue;
+    const type = ['bold','locked','isGroup','autoRoute','lineJump'].includes(key) ? 'boolean' : ['x', 'y', 'w', 'h', 'fontSize', 'lineWidth','labelOffsetX','labelOffsetY'].includes(key) ? 'number' : 'string';
     if (typeof map.get(key) !== type) throw invalid('协作图字段缺失或类型无效');
   }
   if (!(map.get('label') instanceof Y.Text)) throw invalid('协作图缺少文字对象');
   if (!Number.isFinite(map.get('_order')) || Math.abs(map.get('_order')) > 1e12) throw invalid('图形层级无效');
   // Rich-text attributes are not part of the plain-label schema.
   for (const part of map.get('label').toDelta()) if (typeof part.insert !== 'string' || part.attributes) throw invalid('协作图文字格式无效');
-  const value = Object.fromEntries(allowed.map(key => [key, key === 'label' ? map.get(key).toString() : map.get(key)]));
+  const value = Object.fromEntries(allowed.filter(key=>!OPTIONAL.has(key)||map.has(key)).map(key => [key, key === 'label' ? map.get(key).toString() : key==='waypoints'?JSON.parse(map.get(key)):map.get(key)]));
   return { id, ...value };
 }
 function sorted(map) {
@@ -57,6 +58,7 @@ export function validateCollabDocument(ydoc) {
     }
     const orderedNodes = sorted(nodesMap).map(([id, value]) => entity(value, id, NODE_FIELDS));
     const edges = sorted(edgesMap).map(([id, value]) => entity(value, id, EDGE_FIELDS)).filter(edge => nodeIds.has(edge.source) && nodeIds.has(edge.target));
+    for(const node of orderedNodes)if(node.parentId&&!nodeIds.has(node.parentId))delete node.parentId;
     const diagram = validateDiagram({ ...metadata, nodes: orderedNodes, edges });
     if (new TextEncoder().encode(JSON.stringify(diagram)).byteLength > 1048576) throw Object.assign(new Error('协作图超过 1 MiB 容量限制'), { code: 'collab_too_large' });
     return diagram;
@@ -69,7 +71,7 @@ export const materializeCollabDocument = validateCollabDocument;
 
 function makeEntity(item, allowed, order) {
   const map = new Y.Map();
-  for (const key of allowed) map.set(key, key === 'label' ? new Y.Text(item[key]) : item[key]);
+  for (const key of allowed) if(!OPTIONAL.has(key)||item[key]!==undefined)map.set(key, key === 'label' ? new Y.Text(item[key]) : key==='waypoints'?JSON.stringify(item[key]):item[key]);
   map.set('_order', order);
   return map;
 }
@@ -139,7 +141,7 @@ export function applyDiagramDiff(ydoc, base, next, origin, { preflight = true } 
           live = makeEntity(item, allowed, ++maxOrder); map.set(item.id, live); changes.added.push(`${type}:${item.id}`); changes[type].add(item.id); changes.changed = true;
         } else if (live) {
           for (const key of allowed) if (!equal(previous[key], item[key])) {
-            if (key === 'label') replaceText(live.get(key), previous[key], item[key]); else live.set(key, item[key]);
+            if (key === 'label') replaceText(live.get(key), previous[key], item[key]); else if(item[key]===undefined)live.delete(key);else live.set(key, key==='waypoints'?JSON.stringify(item[key]):item[key]);
             changes[type].add(item.id); changes.changed = true;
           }
         }

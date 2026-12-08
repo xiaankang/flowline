@@ -1,3 +1,4 @@
+import { descendants, movableSelection, translatedEdges } from './graph-structure.js';
 import {createNode, createEdge, nodeMarkup, edgeGeometry} from './model.js';
 import {alignNodes, connectedNodePlacement, oppositeSide} from './interactions.js';
 
@@ -48,7 +49,12 @@ export function installEnhancements({canvas, getDoc, commit, toast, actions, cop
     canvas.suspendInteractions(); const ids=canvas.getSelection().nodes;
     if(ids.length<2)return toast('按住 Shift 选择两个或更多图形后排列');
     if(mode.startsWith('distribute')&&ids.length<3)return toast('平均分布需要至少三个图形');
-    if(alignNodes(getDoc().nodes,ids,mode)){canvas.render();commit();toast('已'+ARRANGEMENTS.find(a=>a[0]===mode)[1]);}
+    const document=getDoc(),before=new Map(document.nodes.map(n=>[n.id,{x:n.x,y:n.y}]));
+    if(ids.some(id=>!movableSelection(document,[id]).size))return toast('请先解锁图形位置再排列');
+    if(ids.some(id=>document.nodes.some(n=>n.parentId===id))&&mode.startsWith('match'))return toast('容器和分组请通过边缘手动调整大小');
+    const aligned=alignNodes(document.nodes,ids,mode);
+    if(aligned)for(const id of ids){const node=document.nodes.find(n=>n.id===id),original=before.get(id),moving=descendants(document,[id]);for(const child of document.nodes)if(moving.has(child.id)&&!ids.includes(child.id)){child.x+=node.x-original.x;child.y+=node.y-original.y;}translatedEdges(document.edges,moving,node.x-original.x,node.y-original.y);}
+    if(aligned){canvas.render();commit();toast('已'+ARRANGEMENTS.find(a=>a[0]===mode)[1]);}
     else toast(mode.startsWith('distribute')?'已等距，或图形间没有足够的空间':'图形已按此方式排列');
     closeMenus({focus:true});
   }

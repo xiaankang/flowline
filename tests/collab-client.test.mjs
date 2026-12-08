@@ -148,3 +148,11 @@ test('reset while sync is in flight ignores the late result and leaves a newly o
   const saving = c.value.flush(); const rejected = assert.rejects(saving, error => error.name === 'AbortError'); await pause(); await c.value.load('room-b');
   const count = c.docs.length; gate.resolve(); await rejected; await pause(); assert.equal(c.value.getRoom().id, 'room-b'); assert.equal(c.docs.length, count); assert.equal(c.value.hasPending(), false);
 });
+
+test('optional geometry fields can be added then undone without affecting peer labels',async t=>{
+  const service=server(t),c=client(t,service),{diagram}=await c.value.load('room-a');
+  const next=copy(diagram);next.nodes[0].locked=true;c.value.commit(diagram,next);await c.value.flush();
+  service.peerEdit(doc=>{doc.nodes[0].label='同伴文字';});await c.value.retry();
+  await c.value.undo();assert.equal(c.value.getDoc().nodes[0].locked,undefined);assert.equal(c.value.getDoc().nodes[0].label,'同伴文字');
+  await c.value.flush();assert.equal(materializeCollabDocument(service.ydoc).nodes[0].locked,undefined);
+});

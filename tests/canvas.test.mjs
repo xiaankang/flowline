@@ -253,7 +253,7 @@ test('all registered shapes can be dropped and commit exactly once with a valid 
   assert.equal(c.doc.nodes.length, count);
 });
 
-test('canvas ports, nearest-side hit testing and previews share the actual shape anchors', t => {
+test('ports sit just inside the contour while hit testing and connections keep the real shape anchors', t => {
   const h = harness(t), c = h.canvas;
   const node = SHAPES.map(shape => createNode(shape, 100, 100, { id: 'shaped', w: 200, h: 120 })).find(node => {
     const left = nodeAnchor(node, 'left'); return left.x !== node.x || left.y !== node.y + node.h / 2;
@@ -262,7 +262,7 @@ test('canvas ports, nearest-side hit testing and previews share the actual shape
   c.doc.nodes = [node, h.target]; c.selectedNodes = new Set([node.id]);
   DiagramCanvas.prototype.render.call(c);
   const anchor = nodeAnchor(node, 'left');
-  assert.ok(c.svg.innerHTML.includes(`data-port="left" data-owner="${node.id}" cx="${anchor.x - node.x}" cy="${anchor.y - node.y}"`));
+  assert.ok(c.svg.innerHTML.includes(`data-port="left" data-owner="${node.id}" transform="translate(${anchor.x - node.x + 5.5},${anchor.y - node.y}) scale(1)"`));
   assert.equal(c.nearestSide(node, anchor), 'left');
   c.pointer = { x: -100, y: anchor.y }; c.setConnectionDefaults({ route: 'straight', startArrow: 'open', endArrow: 'circle' });
   const preview = c.connectionPreview({ nodeId: node.id, side: 'left' });
@@ -357,6 +357,12 @@ test('viewer mode cancels active edits and prevents drag, resize, port connectio
   c.moveSelection(50,50);c.drop({...h.click(),dataTransfer:{getData:()=> 'diamond'}});c.setFormatPainter({fill:'#abcdef'});
   assert.equal(JSON.stringify(c.doc),original);assert.equal(h.events.changes,0);assert.equal(c.getFormatPainter(),null);assert.equal(c.hover,null);
   h.background();c.pointerDown(h.click());assert.equal(c.action.type,'pan');c.cancelAction();
+  c.setReadOnly(false);const tools=[];c.callbacks.onToolChange=tool=>tools.push(tool);
+  c.setTool('connect');h.node('source');c.pointerDown(h.click());assert.equal(c.pendingConnection.nodeId,'source');
+  c.setReadOnly(true);assert.equal(c.tool,'select');assert.equal(c.pendingConnection,null);assert.equal(c.action,null);assert.deepEqual(tools,['connect','select']);
+  c.setReadOnly(false);tools.length=0;c.setTool('connect');h.port();c.pointerDown(h.click());assert.equal(c.action.type,'connect');
+  c.setReadOnly(true);assert.equal(c.tool,'select');assert.equal(c.pendingConnection,null);assert.equal(c.action,null);assert.deepEqual(tools,['connect','select']);
+  assert.equal(h.events.changes,0);assert.equal(JSON.stringify(c.doc),original);
   c.setReadOnly(false);c.moveSelection(10,0);assert.equal(h.source.x,10);assert.equal(h.events.changes,1);
 });
 
@@ -393,4 +399,153 @@ test('viewer search reveals collapsed ancestors and selects a connector without 
   assert.deepEqual(c.getCollapsed(), []); assert.deepEqual(c.getSelection(), { nodes: [], edges: ['branch'] });
   assert.equal(JSON.stringify(c.doc), before); assert.equal(h.events.changes, 0);
   assert.equal(c.toggleBranch('source'), true); assert.deepEqual(c.getCollapsed(), ['source']);
+});
+
+test('selected connector controls sit above node ports and reconnect one existing edge', t => {
+  const h=harness(t),c=h.canvas;
+  c.doc.edges=[createEdge('source','target',{id:'edge',sourceSide:'right',targetSide:'left'})];
+  const third=createNode('rect',650,300,{id:'third'});c.doc.nodes.push(third);c.selectedEdges=new Set(['edge']);c.selectedNodes.clear();
+  DiagramCanvas.prototype.render.call(c);
+  assert.ok(c.svg.innerHTML.lastIndexOf('data-edge-end="target"')>c.svg.innerHTML.lastIndexOf('data-port="left"'));
+  const handle={closest:selector=>selector==='[data-edge-id]'?{getAttribute:()=> 'edge'}:null,hasAttribute:key=>key==='data-edge-end',getAttribute:key=>key==='data-edge-end'?'target':null};
+  c.pointerDown(h.click({target:handle,clientX:400,clientY:132}));
+  assert.equal(c.action.type,'edge-reconnect');
+  c.pointerMove(h.move({buttons:1,clientX:650,clientY:332}));h.node('third');c.pointerUp(h.click({clientX:650,clientY:332}));
+  assert.equal(c.doc.edges.length,1);assert.equal(c.doc.edges[0].id,'edge');assert.equal(c.doc.edges[0].target,'third');assert.equal(h.events.changes,1);
+});
+
+test('connector point and label drags are single undo transactions and Escape cancels geometry', t=>{
+  const h=harness(t),c=h.canvas;c.doc.edges=[createEdge('source','target',{id:'edge',sourceSide:'right',targetSide:'left',waypoints:[{x:280,y:132},{x:280,y:230}]})];
+  const hit=(attribute,value)=>({closest:selector=>selector==='[data-edge-id]'?{getAttribute:()=> 'edge'}:selector==='[data-edge-label]'&&attribute==='data-edge-label'?{}:null,hasAttribute:key=>key===attribute,getAttribute:key=>key===attribute?value:null});
+  c.pointerDown(h.click({target:hit('data-edge-point','0'),clientX:280,clientY:132}));c.pointerMove(h.move({buttons:1,clientX:310,clientY:160}));assert.equal(c.doc.edges[0].waypoints[0].x,310);c.cancelAction();assert.deepEqual(c.doc.edges[0].waypoints[0],{x:280,y:132});assert.equal(h.events.changes,0);
+  c.pointerDown(h.click({target:hit('data-edge-label','edge'),clientX:280,clientY:180}));c.pointerMove(h.move({buttons:1,clientX:300,clientY:230}));c.pointerUp(h.click({clientX:300,clientY:230}));assert.equal(c.doc.edges[0].labelOffsetX,20);assert.equal(c.doc.edges[0].labelOffsetY,50);assert.equal(h.events.changes,1);
+});
+
+test('a dashed preset connection exits to selection and the next node click cannot create another edge', t => {
+  const h=harness(t),c=h.canvas,tools=[],statuses=[];c.callbacks.onToolChange=tool=>tools.push(tool);c.callbacks.onStatus=status=>statuses.push(status);
+  c.setConnectionDefaults({route:'straight',style:'dashed',endArrow:'open'});c.setTool('connect');
+  h.node('source');c.pointerDown(h.click());assert.equal(c.pendingConnection.nodeId,'source');
+  h.node('target');c.pointerDown(h.click({clientX:400}));
+  assert.equal(c.doc.edges.length,1);assert.equal(c.doc.edges[0].style,'dashed');assert.equal(c.tool,'select');assert.equal(c.pendingConnection,null);
+  assert.equal(statuses.at(-1),'已连接，已返回选择工具');
+  assert.deepEqual(tools,['connect','select']);
+  h.node('source');c.pointerDown(h.click());c.pointerUp(h.click());
+  assert.deepEqual(c.getSelection().nodes,['source']);assert.equal(c.doc.edges.length,1);assert.equal(h.events.changes,1);
+});
+
+test('clicking node bodies chooses facing ports instead of the top border nearest to their centers', t => {
+  const h=harness(t),c=h.canvas;
+  Object.assign(h.source,{x:80,y:100,w:168,h:64});
+  Object.assign(h.target,{x:480,y:100,w:156,h:52,shape:'round'});
+  c.setConnectionDefaults({route:'straight',style:'dashed',endArrow:'open'});
+  for(const [x,y,sourceSide,targetSide] of [[480,100,'right','left'],[-320,100,'left','right'],[80,400,'bottom','top'],[80,-250,'top','bottom']]){
+    c.doc.edges=[];Object.assign(h.target,{x,y});c.setTool('connect');
+    h.node('source');c.pointerDown(h.click({clientX:164,clientY:132}));
+    assert.equal(c.pendingConnection.side,null);
+    c.pointer={x:x+78,y:y+26};
+    assert.deepEqual(c.connectionPreview(c.pendingConnection).geometry.points[0],nodeAnchor(h.source,sourceSide));
+    h.node('target');c.pointerDown(h.click({clientX:x+78,clientY:y+26}));
+    const edge=c.doc.edges[0];
+    assert.equal(edge.sourceSide,sourceSide);assert.equal(edge.targetSide,targetSide);
+    assert.equal(edge.style,'dashed');assert.equal(c.tool,'select');
+    const points=edgeGeometry(edge,c.doc.nodes).points;
+    assert.deepEqual(points[0],nodeAnchor(h.source,sourceSide));
+    assert.deepEqual(points.at(-1),nodeAnchor(h.target,targetSide));
+    assert.doesNotThrow(()=>validateDiagram(c.doc));
+  }
+});
+
+test('body-to-port clicks and explicit port drags retain chosen sides while automatic ends still face the other node',t=>{
+  const h=harness(t),c=h.canvas,statuses=[];c.callbacks.onStatus=status=>statuses.push(status);
+  c.setTool('connect');h.node('source');c.pointerDown(h.click({clientX:84,clientY:132}));
+  h.port('target','bottom');c.pointerDown(h.click({clientX:484,clientY:164}));
+  assert.equal(c.doc.edges[0].sourceSide,'right');assert.equal(c.doc.edges[0].targetSide,'bottom');
+  c.doc.edges=[];h.port('source','top');c.pointerDown(h.click({clientX:84,clientY:100}));
+  c.pointerMove(h.move({buttons:1,clientX:484,clientY:164}));h.port('target','bottom');c.pointerUp(h.click({clientX:484,clientY:164}));
+  assert.equal(c.doc.edges[0].sourceSide,'top');assert.equal(c.doc.edges[0].targetSide,'bottom');
+  c.doc.edges=[];h.port('source','left');c.pointerDown(h.click({clientX:0,clientY:132}));
+  c.pointerMove(h.move({buttons:1,clientX:484,clientY:132}));h.node('target');c.pointerUp(h.click({clientX:484,clientY:132}));
+  assert.equal(c.doc.edges[0].sourceSide,'left');assert.equal(c.doc.edges[0].targetSide,'left');
+  assert.equal(statuses.at(-1),'已连接');
+});
+
+test('automatic port resolution participates in duplicate connection detection',t=>{
+  const h=harness(t),c=h.canvas;
+  c.finishConnection('source',null,'target',null);
+  c.finishConnection('source',null,'target',null);
+  assert.equal(c.doc.edges.length,1);assert.equal(h.events.changes,1);
+  assert.equal(c.doc.edges[0].sourceSide,'right');assert.equal(c.doc.edges[0].targetSide,'left');
+});
+
+test('blank canvas and right click each leave connection mode without writing a document change',t=>{
+  const h=harness(t),c=h.canvas;
+  for(const how of ['blank','context']){
+    c.setTool('connect');h.node('source');c.pointerDown(h.click());
+    if(how==='blank'){h.background();c.pointerDown(h.click());c.pointerUp(h.click());}else c.contextMenu(h.click());
+    assert.equal(c.tool,'select');assert.equal(c.pendingConnection,null);assert.equal(c.doc.edges.length,0);
+  }
+  assert.equal(h.events.changes,0);assert.equal(h.events.context.length,0);
+});
+
+test('dragging the visible middle handle bends at that point on both axes with one commit and cancellation',t=>{
+  const h=harness(t),c=h.canvas;
+  for(const route of ['straight','orthogonal','curve']){
+    const edge=createEdge('source','target',{id:'edge',route,sourceSide:'right',targetSide:'top'});c.doc.edges=[edge];
+    const original=JSON.stringify(edge),geometry=edgeGeometry(edge,c.doc.nodes),points=geometry.editPoints||geometry.points;
+    const origin=geometry.segmentHandles?.[0]||{x:(points[0].x+points[1].x)/2,y:(points[0].y+points[1].y)/2};
+    const handle={closest:selector=>selector==='[data-edge-id]'?{getAttribute:()=> 'edge'}:null,hasAttribute:key=>key==='data-edge-segment',getAttribute:key=>key==='data-edge-segment'?'0':null};
+    const begin=()=>c.pointerDown(h.click({target:handle,clientX:origin.x,clientY:origin.y}));
+    begin();c.pointerMove(h.move({buttons:1,clientX:origin.x+37,clientY:origin.y+58}));
+    assert.deepEqual(c.doc.edges[0].waypoints[0],{x:origin.x+37,y:origin.y+58});assert.equal(c.doc.edges[0].waypoints.length,1);
+    c.cancelAction();assert.equal(JSON.stringify(c.doc.edges[0]),original);
+    const before=h.events.changes;begin();c.pointerMove(h.move({buttons:1,clientX:origin.x+37,clientY:origin.y+58}));c.pointerUp(h.click({clientX:origin.x+37,clientY:origin.y+58}));
+    assert.equal(h.events.changes,before+1);assert.doesNotThrow(()=>validateDiagram(c.doc));
+    if(route==='curve')assert.match(edgeGeometry(c.doc.edges[0],c.doc.nodes).d,/ C /);
+  }
+});
+
+test('the first bend gesture replaces automatic routing corners with only the grabbed point',t=>{
+  const h=harness(t),c=h.canvas;
+  Object.assign(h.source,{x:188,y:314});Object.assign(h.target,{x:480,y:320});
+  c.doc.edges=[createEdge('source','target',{id:'edge',route:'orthogonal',sourceSide:'right',targetSide:'left',autoRoute:true})];
+  assert.equal(edgeGeometry(c.doc.edges[0],c.doc.nodes).d,'M 356 346 L 418 346 L 418 352 L 480 352');
+  const handle={closest:selector=>selector==='[data-edge-id]'?{getAttribute:()=> 'edge'}:null,hasAttribute:key=>key==='data-edge-segment',getAttribute:key=>key==='data-edge-segment'?'0':null};
+  c.pointerDown(h.click({target:handle,clientX:387,clientY:346}));
+  c.pointerMove(h.move({buttons:1,clientX:412,clientY:401}));c.pointerUp(h.click({clientX:412,clientY:401}));
+  assert.deepEqual(c.doc.edges[0].waypoints,[{x:412,y:401}]);
+  assert.equal(edgeGeometry(c.doc.edges[0],c.doc.nodes).d,'M 356 346 L 412 401 L 480 352');
+  assert.equal(h.events.changes,1);assert.doesNotThrow(()=>validateDiagram(c.doc));
+  c.doc.edges[0].route='curve';
+  const curved=edgeGeometry(c.doc.edges[0],c.doc.nodes);
+  assert.equal((curved.d.match(/ C /g)||[]).length,2);
+  assert.match(curved.d,/ 412 401 C /);
+});
+
+test('subsequent manual point and segment edits retain only the other user-created bends',t=>{
+  const h=harness(t),c=h.canvas;
+  c.doc.edges=[createEdge('source','target',{id:'edge',sourceSide:'right',targetSide:'left',waypoints:[{x:260,y:190},{x:340,y:210}]})];
+  const handle=(attribute,value)=>({closest:selector=>selector==='[data-edge-id]'?{getAttribute:()=> 'edge'}:null,hasAttribute:key=>key===attribute,getAttribute:key=>key===attribute?value:null});
+  c.pointerDown(h.click({target:handle('data-edge-point','0'),clientX:260,clientY:190}));
+  c.pointerMove(h.move({buttons:1,clientX:270,clientY:175}));c.pointerUp(h.click({clientX:270,clientY:175}));
+  assert.deepEqual(c.doc.edges[0].waypoints,[{x:270,y:175},{x:340,y:210}]);
+  c.pointerDown(h.click({target:handle('data-edge-segment','1'),clientX:305,clientY:192.5}));
+  c.pointerMove(h.move({buttons:1,clientX:310,clientY:222.5}));c.pointerUp(h.click({clientX:310,clientY:222.5}));
+  assert.deepEqual(c.doc.edges[0].waypoints,[{x:270,y:175},{x:310,y:222.5},{x:340,y:210}]);
+  assert.equal(h.events.changes,2);
+});
+
+test('automatic short segments and generated corners have no overlapping editing handles',t=>{
+  const h=harness(t),c=h.canvas;
+  Object.assign(h.source,{x:188,y:314});Object.assign(h.target,{x:480,y:320});
+  c.doc.edges=[createEdge('source','target',{id:'edge',route:'orthogonal',sourceSide:'right',targetSide:'left'})];
+  c.selectedNodes.clear();c.selectedEdges=new Set(['edge']);
+  DiagramCanvas.prototype.render.call(c);
+  assert.equal((c.svg.innerHTML.match(/data-edge-segment=/g)||[]).length,2);
+  assert.match(c.svg.innerHTML,/data-edge-segment="0"/);assert.match(c.svg.innerHTML,/data-edge-segment="2"/);
+  assert.doesNotMatch(c.svg.innerHTML,/data-edge-segment="1"|data-edge-point=/);
+  c.viewport.zoom=.25;DiagramCanvas.prototype.render.call(c);
+  assert.doesNotMatch(c.svg.innerHTML,/data-edge-segment=/,'handle spacing must be measured in screen pixels');
+  c.viewport.zoom=1;c.doc.edges[0].waypoints=[{x:412,y:401}];DiagramCanvas.prototype.render.call(c);
+  assert.equal((c.svg.innerHTML.match(/data-edge-point=/g)||[]).length,1);
+  assert.equal((c.svg.innerHTML.match(/data-edge-segment=/g)||[]).length,2);
 });

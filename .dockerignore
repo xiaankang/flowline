@@ -23,3 +23,6 @@ dist/vendor-yjs.js
 
 **/model-config-key
 **/*.model-config-key
+
+dist/vendor-elk.js
+dist/vendor-compression.js

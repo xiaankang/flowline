@@ -73,10 +73,12 @@ kbd { font: 12px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; colo
 .library-tabs button[aria-selected="true"]::after { content: ""; position: absolute; bottom: -1px; height: 2px; background: var(--accent); width: 32px; left: calc(50% - 16px); border-radius: 2px; }
 .group-label { display: flex; align-items: center; justify-content: space-between; color: #606d83; font-size: 12px; margin-bottom: 13px; }
 .group-label span { font-size: 12px; color: #9aa3b3; }
-.shape-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; }
-.shape-item { min-height: 88px; border: 1px solid #e8ecf3; border-radius: 7px; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 9px; padding: 11px 5px 9px; font-size: 12px; color: #7b869b; cursor: grab; }
-.shape-item svg { width: 58px; height: 32px; overflow: visible; color: #8490ad; }
-.shape-item:hover { background: #f7f8ff; border-color: #b9c2f0; color: var(--accent); }
+.shape-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
+.shape-item { min-width: 0; min-height: 70px; border: 0; border-radius: 5px; display: flex; align-items: center; justify-content: flex-start; flex-direction: column; gap: 6px; padding: 8px 0 7px; font-size: 12px; line-height: 1.35; color: #68758c; cursor: grab; }
+.shape-item svg { width: 48px; max-width: 100%; height: 32px; flex: 0 0 32px; overflow: visible; color: #8390a8; isolation: isolate; }
+.shape-item svg [stroke]:not([stroke="none"]) { stroke: currentColor; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.shape-item span { max-width: 100%; overflow-wrap: anywhere; text-wrap: balance; }
+.shape-item:hover { background: #f3f5fe; color: var(--accent); }
 .shape-item:hover svg { color: var(--accent); }
 .shape-item:active { cursor: grabbing; }
 .library-section { margin-top: 25px; padding-top: 21px; border-top: 1px solid var(--line); }
@@ -300,7 +302,6 @@ dialog.compact { width: min(440px, calc(100vw - 40px)); }
   .teaser-icon { display: none; }
   .library-bottom { padding-top: 21px; }
   .local-note { padding: 15px 0; }
-  .shape-item { min-height: 77px; }
   .library-section { margin-top: 20px; padding-top: 17px; }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -754,14 +755,13 @@ dialog.ai-dialog { width: min(1040px, calc(100vw - 40px)); max-height: min(900px
 .shape-group { border-bottom:1px solid var(--line); padding-bottom:10px; margin-bottom:10px; }
 .shape-group summary { cursor:pointer; color:#4d5c74; font-size:14px; font-weight:550; padding:7px 0; }
 .shape-group summary span { float:right; color:#95a0b1; font-size:12px; font-weight:400; }
-.shape-group .shape-grid { margin-top:8px; gap:7px; }
-.shape-group .shape-item { min-height:76px; padding:8px 4px; gap:5px; font-size:14px; line-height:1.4; color:#66738a; }
-.shape-group .shape-item svg { width:62px; height:34px; }
+.shape-group .shape-grid { margin-top:8px; }
 .shape-empty { padding:10px 0 20px; color:#788398; font-size:14px; line-height:1.7; }
-.connection-presets { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px; }
-.connection-preset { display:flex; flex-direction:column; align-items:center; border:1px solid #e5e9f2; border-radius:7px; padding:6px 3px 9px; font-size:14px; line-height:1.4; color:#66738a; }
-.connection-preset svg { width:72px; height:40px; }
-.connection-preset:hover { border-color:#b9c2f0; background:#f7f8ff; color:var(--accent); }
+.connection-presets { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; }
+.connection-preset { min-width:0; min-height:70px; display:flex; flex-direction:column; align-items:center; gap:6px; border:0; border-radius:5px; padding:8px 0 7px; font-size:12px; line-height:1.35; color:#68758c; }
+.connection-preset svg { width:52px; max-width:100%; height:32px; flex:0 0 32px; }
+.connection-preset span { max-width:100%; overflow-wrap:anywhere; text-wrap:balance; }
+.connection-preset:hover { background:#f3f5fe; color:var(--accent); }
 .shape-item:focus-visible,.connection-preset:focus-visible,.shape-group summary:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 .connection-preview { display:flex; align-items:center; justify-content:center; background:#f8f9fd; border:1px solid #e8ecf5; border-radius:8px; margin-bottom:16px; }
 .connection-preview svg { width:150px; height:80px; }
@@ -771,3 +771,10 @@ dialog.ai-dialog { width: min(1040px, calc(100vw - 40px)); max-height: min(900px
 /* Hide account contents while revalidating the Sites session. */
 .workspace-locked #app,.workspace-locked #modal {visibility:hidden}
 #workspace-lock:not([hidden]) {position:fixed;inset:0;z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#f7f8fc;color:#59627b;font-size:15px;padding:24px;text-align:center}
+
+/* Connection mode stays visible and has a direct exit at every screen size. */
+.canvas-hint.is-connecting { color:#4f5fc6; background:#eef0ff; }
+#exit-connection { flex-shrink:0; padding:4px 8px; border-radius:4px; color:#4f5fc6; background:white; font-size:12px; }
+#exit-connection:hover { background:#e2e6ff; }
+#exit-connection kbd { margin-left:3px; font-size:10px; color:#7d88aa; }
+@media (max-width:560px) { .canvas-hint.is-connecting { display:inline-flex; max-width:calc(100vw - 180px); } .canvas-hint.is-connecting > span,.canvas-hint.is-connecting > i { display:none; } }
