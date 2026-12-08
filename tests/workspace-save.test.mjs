@@ -30,7 +30,7 @@ function harness(initialDoc) {
   const doc = initialDoc ? clone(initialDoc) : createDiagram('blank');
   if (!initialDoc) doc.nodes.push(createNode('rect', 10, 20, { label: '原始文字' }));
   const stored = new Map(), notices = [], listeners = [], uiEvents = [];
-  const modal = { open: false }, status = { classList: { add() {}, remove() {} } };
+  const modal = { open: false }, status = { classList: { add() {}, remove() {}, toggle() {} } };
   const document = {
     activeElement: null, body: { classList: { remove() {} } },
     querySelector: () => null,

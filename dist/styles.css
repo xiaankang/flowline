@@ -317,7 +317,16 @@ dialog.compact { width: min(440px, calc(100vw - 40px)); }
 .save-details:hover { text-decoration: underline; }
 .save-details:focus-visible { outline: 2px solid #5968c9; outline-offset: 3px; }
 .save-panel-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
-.save-warning { color: #a04d34; }
+.save-warning { color: #a04d34; font-size: 13px; line-height: 1.7; margin-top: 14px; }
+.save-summary { display: flex; align-items: flex-start; gap: 14px; }
+.save-state-symbol { display: grid; place-items: center; width: 36px; height: 36px; flex: 0 0 36px; border-radius: 50%; color: #616bd0; background: #f0f1ff; font-size: 20px; }
+.save-summary.is-saved .save-state-symbol { color: #29816b; background: #eaf6f1; }
+.save-summary.is-warning .save-state-symbol { color: #a76a36; background: #fff4e5; }
+.save-summary h3 { font-size: 17px; font-weight: 600; line-height: 1.5; }
+.save-summary p { color: #7e899c; font-size: 13px; line-height: 1.8; margin-top: 4px; overflow-wrap: anywhere; }
+.save-summary time { display: block; font-size: 12px; color: #98a1b1; margin-top: 7px; }
+.save-recovery-note { margin-top: 16px; font-size: 13px; line-height: 1.7; color: #7e899c; }
+#save-panel .save-panel-actions { justify-content: flex-end; margin-top: 26px; }
 #workspace-lock .button + .button { margin-top: 12px; }
 .field { font-size: 12px; line-height: 1.6; color: #7e899c; }
 .field > input, .field > textarea, .field > select { display: block; margin-top: 7px; }

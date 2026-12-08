@@ -72,12 +72,23 @@ let enhancedUI, templateUI, aiUI, modelSettingsUI, workspaceLibraryUI, outlineUI
 let advancedUI;
 const histories = new Map();
 function history() { if(!histories.has(doc.id)) histories.set(doc.id,{undo:[],redo:[],snapshot:JSON.stringify(doc)});return histories.get(doc.id); }
-function toast(message) { clearTimeout(toastTimer);$('#modal-notice')?.remove();$('#toast').textContent=message;$('#toast').classList.add('visible');if($('#modal').open){const notice=document.createElement('p');notice.id='modal-notice';notice.className='modal-notice';notice.setAttribute('role','status');notice.textContent=message;$('#modal-content .modal-header')?.after(notice);}toastTimer=setTimeout(()=>{$('#toast').classList.remove('visible');$('#modal-notice')?.remove();},5000); }
+function toast(message) {
+  clearTimeout(toastTimer);$('#modal-notice')?.remove();$('#toast').classList.remove('visible');
+  if($('#modal').open){
+    const notice=document.createElement('p');notice.id='modal-notice';notice.className='modal-notice';
+    notice.setAttribute('role','status');notice.textContent=message;
+    $('#modal-content .modal-header')?.after(notice);
+    toastTimer=setTimeout(()=>notice.remove(),5000);
+  }else{
+    $('#toast').textContent=message;$('#toast').classList.add('visible');
+    toastTimer=setTimeout(()=>$('#toast').classList.remove('visible'),5000);
+  }
+}
 function persist() {
   if(activeRoom)return commitRoom();
   if(workspaceMode==='cloud'){
     try {cloudLocalError=null;cloud.enqueue(workspaceSnapshot());renderCloudSaveStatus();return true;}
-    catch(error){cloudLocalError=error;$('#save-status').textContent=error.message||'云端保存失败，请导出备份';$('#save-status').classList.add('save-error');toast($('#save-status').textContent);accountUI?.update();return false;}
+    catch(error){cloudLocalError=error;renderCloudSaveStatus();toast(error.message||'保存失败，请下载备份');accountUI?.update();return false;}
   }
   if(storageBlocked){$('#save-status').textContent='保存不可用，请导出备份';$('#save-status').classList.add('save-error');return false;}
   try {documents.forEach(validateDiagram);localStorage.setItem(KEY,JSON.stringify({version:1,currentId:doc.id,documents}));$('#save-status').innerHTML=icon('check')+'已保存到此浏览器';$('#save-status').classList.remove('save-error');return true;}
@@ -306,7 +317,7 @@ function updateProperty(prop,value){
   canvas.render();commit({inspector:prop==='shape'});
 }
 let lastFocus;
-function showModal(html,compact=false){enhancedUI?.suspend();const modal=$('#modal');lastFocus=document.activeElement;$('#modal-content').innerHTML=html;modal.classList.toggle('compact',compact);modal.classList.remove('template-dialog','ai-dialog','model-settings-dialog','workspace-library-dialog');hydrateIcons(modal);if(!modal.open)modal.showModal();}
+function showModal(html,compact=false){clearTimeout(toastTimer);$('#toast').classList.remove('visible');enhancedUI?.suspend();const modal=$('#modal');lastFocus=document.activeElement;$('#modal-content').innerHTML=html;modal.classList.toggle('compact',compact);modal.classList.remove('template-dialog','ai-dialog','model-settings-dialog','workspace-library-dialog');hydrateIcons(modal);if(!modal.open)modal.showModal();}
 function closeModal(){if($('#modal').open)$('#modal').close();lastFocus?.focus?.();queueMicrotask(()=>collab?.drainRemote());}
 function modalHeader(title,description=''){return `<div class="modal-header"><div><h2>${title}</h2>${description?`<p>${description}</p>`:''}</div><button class="icon-button" data-action="close-modal" aria-label="关闭">${icon('close')}</button></div>`;}
 function preview(d){if(d.nodes.length>80)return `<div class="large-file-thumbnail">${icon(d.kind==='mind'?'branch':'flow')}<span>${d.nodes.length} 个图形</span></div>`;return diagramToSvg(d).replace(/<\?xml[^>]*>/,'').replace(/width="[^"]*"/,'width="100%"').replace(/height="[^"]*"/,'height="100%"');}
@@ -381,47 +392,57 @@ function renderCloudSaveStatus(state, message, detail=cloud.getSaveState()) {
   if(workspaceMode!=='cloud'||activeRoom)return;
   state=state||detail.state||(cloud.hasPending()?'pending':'saved');
   message=message||detail.message||cloud.getError()?.message;
-  const time=detail.lastSavedAt?new Date(detail.lastSavedAt).toLocaleTimeString('zh-CN',{hour12:false}):'';
   const pending=cloud.hasPending()||!!cloudLocalError;
-  if(cloudLocalError){state='error';message=cloudLocalError.message;detail={...detail,backupAvailable:false,backupError:'最新修改尚未写入恢复草稿，请下载当前草稿备份'};}
-  if(state==='saved'&&pending){state='pending';message='有修改尚未确认保存';}
-  const label=state==='saved'&&!pending?'已保存到私有云空间'+(time?' · '+time:''):
-    state==='saving'?'正在保存到私有云空间…':message||'有修改待保存';
-  $('#save-status').textContent=label+(pending&&detail.backupAvailable?' · 本标签页草稿已保留':'');
-  $('#save-status').classList.toggle('save-error',state==='error'||!!detail.backupError);
-  $('#save-status').title=detail.backupError?'标签页草稿备份不可用，请导出备份':pending?'关闭标签页前请确认保存成功，或导出备份':'云端已确认本次内容';
+  if(cloudLocalError){state='error';message=cloudLocalError.message;}
+  if(state==='saved'&&pending)state='pending';
+  const label=detail.conflict?'保存冲突':state==='error'?'保存失败':state==='saving'?'保存中…':pending?'待保存':state==='saved'?'已保存':'正在确认…';
+  $('#save-status').textContent=label;
+  $('#save-status').classList.toggle('save-error',state==='error'||detail.conflict||!!detail.backupError);
+  $('#save-status').title=pending||state!=='saved'?(message||'正在确认保存状态，可查看保存详情'):
+    '已保存到私有云空间'+(detail.lastSavedAt?' · '+new Date(detail.lastSavedAt).toLocaleString('zh-CN',{hour12:false}):'');
   if($('#save-panel'))renderSavePanel();
 }
-let savePanelBusy=false;
+let savePanelBusy=false,savePanelAction=null,savePanelTimer=null;
 function showSaveStatus() {
   if(workspaceMode!=='cloud'||activeRoom)return;
-  canvas.cancelAction();enhancedUI?.suspend();commit();savePanelBusy=false;
-  showModal(modalHeader('保存与恢复','云端确认后才显示已保存；未同步修改可单独备份。')+'<div class="modal-body" id="save-panel"></div>',true);
+  canvas.cancelAction();enhancedUI?.suspend();commit();savePanelBusy=false;savePanelAction=null;
+  showModal(modalHeader('保存状态')+'<div class="modal-body" id="save-panel"></div>',true);
   renderSavePanel();
 }
 function exportCloudDraft() {
   const snapshot=(cloudLocalError?workspaceSnapshot():cloud.getRecovery())||workspaceSnapshot();
   if(!snapshot)throw new Error('没有可导出的草稿');
-  download(new Blob([JSON.stringify(snapshot,null,2)],{type:'application/json'}),'json','Flowline-未同步空间备份');
+  download(new Blob([JSON.stringify(snapshot,null,2)],{type:'application/json'}),'json',cloud.hasPending()||cloudLocalError?'Flowline-未同步空间备份':'Flowline-空间备份');
 }
 function renderSavePanel() {
-  const panel=$('#save-panel');if(!panel||workspaceMode!=='cloud')return;
-  const state=cloud.getSaveState(),error=cloud.getError(),pending=cloud.hasPending()||!!cloudLocalError,subject=account?.subject;
-  const last=state.lastSavedAt?new Date(state.lastSavedAt).toLocaleString('zh-CN',{hour12:false}):'本次还没有保存确认';
-  panel.innerHTML=`<p role="status">${esc($('#save-status').textContent)}</p><p>最近收到保存确认：${esc(last)}</p>
-    ${pending?`<p>${!cloudLocalError&&state.backupAvailable?'当前修改已保留为本标签页恢复草稿。同账号重新加载时会与云端核对后恢复。':'当前修改仍在页面中，请先导出备份。'}</p><p class="muted">标签页草稿不等同于云端保存。关闭标签页、清除浏览器数据或换设备前，请保存成功或下载备份。</p>`:'<p>当前没有待上传的修改。</p>'}
-    ${state.backupError?'<p class="save-warning" role="alert">标签页草稿备份失败：'+esc(state.backupError)+'。请下载备份后再关闭页面。</p>':''}
-    ${state.recovered?'<p>已找回本标签页上次未同步的修改。</p>':''}
-    ${state.conflict?'<p>另一窗口更新了云端。未同步草稿已单独保留，不会覆盖对方修改。</p>':''}
-    <div class="save-panel-actions"><button class="button primary" id="retry-cloud-save" ${savePanelBusy||state.conflict||error&&!error.retryable?'disabled':''}>${savePanelBusy?'正在确认…':'立即保存 / 重试'}</button><button class="button" id="export-cloud-draft">下载当前草稿备份</button>${state.conflict?'<button class="button" id="resolve-cloud-conflict">处理版本冲突</button>':''}</div>`;
-  $('#retry-cloud-save').onclick=async()=>{
-    if(savePanelBusy)return;savePanelBusy=true;renderSavePanel();
-    try{if(cloudLocalError&&!persist())throw cloudLocalError;await cloud.retry();if(account?.subject===subject)toast('已保存到私有云空间');}
-    catch(error){if(account?.subject===subject)toast(error.message);}
-    finally{savePanelBusy=false;if(account?.subject===subject)renderSavePanel();}
+  const panel=$('#save-panel');if(!panel||workspaceMode!=='cloud'||activeRoom||!$('#modal').open)return;
+  clearTimeout(savePanelTimer);
+  const state=cloud.getSaveState(),error=cloudLocalError||cloud.getError(),pending=cloud.hasPending()||!!cloudLocalError,subject=account?.subject;
+  const conflict=state.conflict,busy=savePanelBusy||state.state==='saving',failed=!!error||state.state==='error';
+  const saved=state.state==='saved'&&!pending&&!failed&&!conflict&&!busy;
+  const title=conflict?'有版本冲突':busy?'保存中…':failed?'暂未保存':pending?'等待保存':saved?'已保存':'正在确认…';
+  const description=conflict?'另一窗口有新修改。请先备份，再选择最新版本。':
+    failed?(error?.message||state.message||'保存失败，请重试或下载备份。'):pending||busy?'修改会自动保存，请稍候。':saved?'所有修改已保存到私有云空间。':'正在读取云端保存状态，请稍候。';
+  const retryable=pending&&!conflict&&(!error||error.retryable||!!cloudLocalError);
+  const retryCooling=error?.retryAt>Date.now();
+  panel.innerHTML=`<div class="save-summary ${saved?'is-saved':failed||conflict?'is-warning':''}" role="status"><span class="save-state-symbol" aria-hidden="true">${saved?'✓':failed||conflict?'!':'…'}</span><div><h3>${title}</h3><p>${esc(description)}</p>${saved&&state.lastSavedAt?'<time>'+esc(new Date(state.lastSavedAt).toLocaleString('zh-CN',{hour12:false}))+'</time>':''}</div></div>
+    ${pending&&!busy?`<p class="save-recovery-note">${!cloudLocalError&&state.backupAvailable?'未同步修改已保留在本标签页，关闭前请保存或下载备份。':'当前修改仍在页面中，请先导出备份。'}</p>`:''}
+    ${state.backupError?'<p class="save-warning" role="alert">'+(saved?'云端内容已保存；本地恢复备份不可用。':'草稿备份失败，请下载备份后再关闭页面。')+'</p>':''}
+    ${state.recovered&&pending?'<p class="save-recovery-note">已找回本标签页上次未同步的修改。</p>':''}
+    <div class="save-panel-actions">${conflict?'<button class="button primary" id="resolve-cloud-conflict">处理冲突</button>':retryable?`<button class="button primary" id="retry-cloud-save" ${busy||retryCooling?'disabled':''}>${busy?'保存中…':retryCooling?'稍后重试':failed?'重试保存':'立即保存'}</button>`:''}<button class="button" id="export-cloud-draft">下载备份</button>${saved?'<button class="button primary" id="close-save-panel">完成</button>':''}</div>`;
+  const current=()=>account?.subject===subject&&workspaceMode==='cloud'&&!activeRoom&&$('#modal').open&&panel.isConnected&&$('#save-panel')===panel;
+  if(retryCooling)savePanelTimer=setTimeout(()=>{if(current())renderSavePanel();},Math.min(2147483647,error.retryAt-Date.now()+50));
+  const retryButton=$('#retry-cloud-save');
+  if(retryButton)retryButton.onclick=async()=>{
+    if(!current()||savePanelBusy||!retryable||error?.retryAt>Date.now())return;
+    const action={};savePanelAction=action;savePanelBusy=true;renderSavePanel();
+    try{if(cloudLocalError&&!persist())throw cloudLocalError;await cloud.retry();}
+    catch(error){if(current()&&savePanelAction===action&&!cloud.getError()&&!cloudLocalError)toast(error.message);}
+    finally{if(current()&&savePanelAction===action){savePanelBusy=false;savePanelAction=null;renderSavePanel();}}
   };
-  $('#export-cloud-draft').onclick=()=>{if(account?.subject!==subject)return;exportCloudDraft();toast('已下载草稿备份，可通过导入恢复为新副本');};
-  if($('#resolve-cloud-conflict'))$('#resolve-cloud-conflict').onclick=()=>{closeModal();showCloudConflict();};
+  $('#export-cloud-draft').onclick=()=>{if(!current())return;exportCloudDraft();toast('备份已下载，可通过导入恢复为新副本');};
+  if($('#close-save-panel'))$('#close-save-panel').onclick=()=>{if(current())closeModal();};
+  if($('#resolve-cloud-conflict'))$('#resolve-cloud-conflict').onclick=()=>{if(!current())return;closeModal();showCloudConflict();};
 }
 function showCloudConflict() {
   setWorkspaceLock(true,'云端已有其他修改。未同步草稿已保留，先备份再继续，避免覆盖另一窗口。');
