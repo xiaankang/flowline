@@ -23,7 +23,7 @@ const icon = name => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor"
 const dateValue = value => Number.isFinite(Date.parse(value)) ? Date.parse(value) : 0;
 const dateLabel = value => dateValue(value) ? new Date(value).toLocaleDateString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit' }) : '尚无更新记录';
 const typeLabel = kind => kind === 'mind' ? '思维导图' : kind === 'flow' ? '流程图' : '协作图';
-const roleLabel = role => ({ owner: '房主', editor: '可编辑', viewer: '仅查看' })[role] || '协作成员';
+const roleLabel = role => ({ owner: '所有者', editor: '可编辑', viewer: '仅查看' })[role] || '协作成员';
 let instanceCount = 0;
 
 /** The host owns persistence and permissions. Scope must change with identity or
@@ -43,6 +43,15 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
   function state() {
     const value = getState() || {};
     return { ...value, documents: Array.isArray(value.documents) ? value.documents : [], rooms: Array.isArray(value.rooms) ? value.rooms : [], collections: Array.isArray(value.collections) ? value.collections : [], placements: Array.isArray(value.placements) ? value.placements : [] };
+  }
+  function accountPresentation(value) {
+    const account = value.accountState;
+    if (account?.loading || account?.unavailable) return { name: value.accountName || '账号状态', detail: account.loading ? '正在确认账号' : '暂时无法连接', action: '查看账号状态', title: '暂时无法确认账号', description: '请重新确认账号状态，再打开协作作品。' };
+    const authenticated = account ? account.authenticated : value.mode === 'cloud' || !!value.accountName;
+    if (!authenticated) return { name: '登录 / 注册', detail: '保存作品，开启协作', action: '登录 / 注册', title: '和朋友一起创作', description: '登录后可打开与你共享的流程图和思维导图。' };
+    if (account?.role === 'pending' || account?.role === 'visitor') return { name: value.accountName || '我的账号', detail: account.role === 'pending' ? '等待管理员批准' : '尚未申请账号访问', action: account.role === 'pending' ? '查看审核结果' : '申请账号访问', title: account.role === 'pending' ? '等待管理员批准' : '申请使用协作功能', description: account.role === 'pending' ? '注册申请已提交。批准后即可使用协作和账号存储，无需重复注册。' : '提交申请后，管理员批准即可使用协作和账号存储。' };
+    if (account?.role === 'blocked') return { name: value.accountName || '我的账号', detail: '账号访问已停用', action: '查看账号状态', title: '账号访问已停用', description: '请联系管理员恢复访问。此浏览器中的作品仍可继续编辑。' };
+    return { name: value.accountName || '我的账号', detail: value.mode === 'cloud' ? '账号设置' : '本浏览器作品', action: '打开账号设置', title: '打开账号中的协作作品', description: '在账号设置中返回账号作品，即可查看与你共享的流程图和思维导图。' };
   }
   function sameScope(ticket) { return state().scope === ticket.scope; }
   function owns(ticket) { return visible && ticket.generation === generation && sameScope(ticket); }
@@ -101,7 +110,7 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
   function emptyMarkup(value, error) {
     if (value.loading) return '<div class="dash-empty" role="status"><div class="dash-loading-mark" aria-hidden="true"></div><h3>正在读取作品…</h3><p>稍等片刻，你的作品马上就绪。</p></div>';
     if (error) return '<div class="dash-empty"><h3>作品列表暂时无法显示</h3><p>请重新加载，再继续整理作品。</p></div>';
-    if (view === 'collab' && value.mode === 'local') return `<div class="dash-empty">${icon('people')}<h3>和朋友一起创作</h3><p>登录后可打开与你共享的流程图和思维导图。</p>${actionButton('account', '打开账号与空间', null, 'dash-primary')}</div>`;
+    if (view === 'collab' && value.mode === 'local') { const account = accountPresentation(value); return `<div class="dash-empty">${icon('people')}<h3>${escapeHtml(account.title)}</h3><p>${escapeHtml(account.description)}</p>${actionButton('account', account.action, null, 'dash-primary')}</div>`; }
     if (query || type !== 'all') return `<div class="dash-empty">${icon('search')}<h3>没有找到匹配的作品</h3><p>试试其他关键词，或清除筛选。</p>${actionButton('clear-filters', '清除筛选', null, 'dash-secondary')}</div>`;
     const isCollection = view.startsWith('collection:');
     return `<div class="dash-empty">${icon(isCollection ? 'collection' : 'works')}<h3>${isCollection ? '作品集还是空的' : view === 'collab' ? '暂时没有协作作品' : '从第一张图开始'}</h3><p>${isCollection ? '在作品的“更多操作”中，选择移动到这个作品集。' : view === 'collab' ? '打开朋友分享的链接，加入后就能在这里找到。' : '画一个流程，或把脑海中的想法展开。'}</p>${isCollection ? actionButton('show-mine', '查看我的作品', null, 'dash-secondary') : view === 'collab' ? '' : `<button type="button" class="dash-primary" data-dash-create="flow">${icon('plus')}新建流程图</button>`}</div>`;
@@ -123,8 +132,8 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
     const resume = all.find(item => item.kind === 'private' && item.id === value.currentId) || all[0];
     const active = dom.activeElement, searchFocused = active?.matches?.('[data-dash-search]'), selection = searchFocused ? active.selectionStart : null, focusKey = active?.dataset?.dashFocus;
     if (composing && searchFocused) return;
-    const error = failure || (value.error instanceof Error ? value.error.message : value.error);
-    shell.innerHTML = `<aside class="dash-sidebar" aria-label="作品导航"><div class="dash-sidebar-top"><strong>创作空间</strong>${actionButton('refresh', icon('refresh'), null, 'dash-icon-button', value.loading)}</div><nav class="dash-main-nav" aria-label="作品范围">${nav('recent', '最近编辑', 'recent')}${nav('private', '我的作品', 'works', value.documents.length)}${nav('collab', '与我协作', 'people', value.rooms.length)}</nav><div class="dash-collection-heading"><span>作品集</span><button type="button" class="dash-icon-button" data-dash-action="new-collection" aria-label="新建作品集" title="新建作品集" ${busy ? 'disabled' : ''}>${icon('plus')}</button></div><nav class="dash-collection-nav" aria-label="作品集">${value.collections.length ? value.collections.map(entry => nav(`collection:${entry.id}`, entry.name, 'collection')).join('') : '<p class="dash-nav-empty">把相关作品收在一起</p>'}</nav><nav class="dash-bottom-nav">${nav('trash', '回收站', 'trash')}</nav><button type="button" class="dash-account" data-dash-action="account"><span class="dash-account-avatar" aria-hidden="true">${escapeHtml([...(value.accountName || '我')][0])}</span><span><strong>${escapeHtml(value.accountName || '我的工作台')}</strong><small>${value.mode === 'cloud' ? '私有云空间' : '保存在此浏览器'}</small></span>${icon('chevron')}</button></aside><section class="dash-main" aria-labelledby="${prefix}-title"><div class="dash-content"><header class="dash-heading"><div><h1 id="${prefix}-title" title="${escapeHtml(title)}">${escapeHtml(title)}</h1><p>${view === 'trash' ? '找回误删的作品' : collection ? '让相关的想法待在一起' : view === 'collab' ? '与你共享的作品，保持同一份进度' : '流程与灵感，都在这里'}</p></div><div class="dash-heading-actions">${view === 'recent' && resume && !query && !error ? `<button type="button" class="dash-resume" data-dash-action="open" ${itemAttributes(resume)} aria-label="${resume.kind === 'collab' && resume.role === 'viewer' ? '继续查看' : '继续编辑'}：${escapeHtml(resume.name)}" ${busy ? 'disabled' : ''}><span class="dash-resume-preview">${smallPreview(resume)}</span><span class="dash-resume-copy"><span>继续上次创作</span><strong title="${escapeHtml(resume.name)}">${escapeHtml(resume.name)}</strong></span>${icon('arrow')}</button>` : ''}${collection ? `<details class="dash-menu dash-collection-menu"><summary class="dash-icon-button" aria-label="作品集操作">${icon('more')}</summary><div class="dash-menu-panel"><button type="button" data-dash-action="rename-collection" data-dash-collection="${escapeHtml(collection.id)}">重命名作品集</button><button type="button" data-dash-action="delete-collection" data-dash-collection="${escapeHtml(collection.id)}" class="is-danger">删除作品集…</button></div></details>` : ''}${view !== 'trash' ? newMenu() : ''}</div></header>${notice || value.notice ? `<p class="dash-notice" role="status">${escapeHtml(notice || value.notice)}</p>` : ''}${error ? `<div class="dash-error" role="alert"><div><strong>暂时无法完成操作</strong><p>${escapeHtml(error)}</p></div>${actionButton('refresh', '重新加载', null, 'dash-secondary', value.loading)}</div>` : ''}${view === 'trash' ? `<div class="dash-trash-choices"><section>${icon('works')}<h2>我的作品回收站</h2><p>${value.mode === 'cloud' ? '查看已删除的私人作品，预览后恢复。' : '本地工作台暂不提供回收站。登录云空间后可使用。'}</p>${actionButton(value.mode === 'cloud' ? 'trash-private' : 'account', value.mode === 'cloud' ? '打开回收站' : '打开账号与空间', null, 'dash-secondary')}</section><section>${icon('people')}<h2>协作作品回收站</h2><p>房主可查看和恢复已删除的协作作品。</p>${actionButton(value.mode === 'cloud' ? 'trash-collab' : 'account', value.mode === 'cloud' ? '打开协作回收站' : '打开账号与空间', null, 'dash-secondary')}</section></div>` : `<div class="dash-toolbar"><label class="dash-search">${icon('search')}<input type="search" data-dash-search aria-label="搜索作品" placeholder="搜索作品名称" value="${escapeHtml(query)}" maxlength="200"></label><div class="dash-filters">${view !== 'collab' ? `<label><span class="dash-sr-only">作品类型</span><select data-dash-type data-dash-focus="type" aria-label="作品类型"><option value="all" ${type === 'all' ? 'selected' : ''}>全部类型</option><option value="flow" ${type === 'flow' ? 'selected' : ''}>流程图</option><option value="mind" ${type === 'mind' ? 'selected' : ''}>思维导图</option></select></label>` : ''}<div class="dash-view-switch" aria-label="显示方式"><button type="button" data-dash-layout="grid" data-dash-focus="layout:grid" aria-label="网格视图" aria-pressed="${layout === 'grid'}">${icon('grid')}</button><button type="button" data-dash-layout="list" data-dash-focus="layout:list" aria-label="列表视图" aria-pressed="${layout === 'list'}">${icon('list')}</button></div></div></div><div class="dash-result-status" role="status">${value.loading ? '正在更新…' : `${matching.length} 份作品`}${busy ? '，正在处理…' : ''}${type !== 'all' ? ' · 类型筛选仅用于私人作品，协作作品仍显示' : ''}</div>${matching.length ? `<div class="dash-works is-${layout}" aria-busy="${!!value.loading}">${matching.slice(0, limit).map(item => itemMarkup(item, value)).join('')}</div>${matching.length > limit ? actionButton('more', `显示更多（还有 ${matching.length - limit} 份）`, null, 'dash-load-more') : ''}` : emptyMarkup(value, error)}`}</div></section>`;
+    const error = failure || (value.error instanceof Error ? value.error.message : value.error), account = accountPresentation(value);
+    shell.innerHTML = `<aside class="dash-sidebar" aria-label="作品导航"><div class="dash-sidebar-top"><strong>创作空间</strong>${actionButton('refresh', icon('refresh'), null, 'dash-icon-button', value.loading)}</div><nav class="dash-main-nav" aria-label="作品范围">${nav('recent', '最近编辑', 'recent')}${nav('private', '我的作品', 'works', value.documents.length)}${nav('collab', '与我协作', 'people', value.rooms.length)}</nav><div class="dash-collection-heading"><span>作品集</span><button type="button" class="dash-icon-button" data-dash-action="new-collection" aria-label="新建作品集" title="新建作品集" ${busy ? 'disabled' : ''}>${icon('plus')}</button></div><nav class="dash-collection-nav" aria-label="作品集">${value.collections.length ? value.collections.map(entry => nav(`collection:${entry.id}`, entry.name, 'collection')).join('') : '<p class="dash-nav-empty">把相关作品收在一起</p>'}</nav><nav class="dash-bottom-nav">${nav('trash', '回收站', 'trash')}</nav><button type="button" class="dash-account" data-dash-action="account"><span class="dash-account-avatar" aria-hidden="true">${escapeHtml([...(value.accountName || '我')][0])}</span><span><strong>${escapeHtml(account.name)}</strong><small>${escapeHtml(account.detail)}</small></span>${icon('chevron')}</button></aside><section class="dash-main" aria-labelledby="${prefix}-title"><div class="dash-content"><header class="dash-heading"><div><h1 id="${prefix}-title" title="${escapeHtml(title)}">${escapeHtml(title)}</h1><p>${view === 'trash' ? '找回误删的作品' : collection ? '让相关的想法待在一起' : view === 'collab' ? '与你共享的作品，保持同一份进度' : '流程与灵感，都在这里'}</p></div><div class="dash-heading-actions">${view === 'recent' && resume && !query && !error ? `<button type="button" class="dash-resume" data-dash-action="open" ${itemAttributes(resume)} aria-label="${resume.kind === 'collab' && resume.role === 'viewer' ? '继续查看' : '继续编辑'}：${escapeHtml(resume.name)}" ${busy ? 'disabled' : ''}><span class="dash-resume-preview">${smallPreview(resume)}</span><span class="dash-resume-copy"><span>继续上次创作</span><strong title="${escapeHtml(resume.name)}">${escapeHtml(resume.name)}</strong></span>${icon('arrow')}</button>` : ''}${collection ? `<details class="dash-menu dash-collection-menu"><summary class="dash-icon-button" aria-label="作品集操作">${icon('more')}</summary><div class="dash-menu-panel"><button type="button" data-dash-action="rename-collection" data-dash-collection="${escapeHtml(collection.id)}">重命名作品集</button><button type="button" data-dash-action="delete-collection" data-dash-collection="${escapeHtml(collection.id)}" class="is-danger">删除作品集…</button></div></details>` : ''}${view !== 'trash' ? newMenu() : ''}</div></header>${notice || value.notice ? `<p class="dash-notice" role="status">${escapeHtml(notice || value.notice)}</p>` : ''}${error ? `<div class="dash-error" role="alert"><div><strong>暂时无法完成操作</strong><p>${escapeHtml(error)}</p></div>${actionButton('refresh', '重新加载', null, 'dash-secondary', value.loading)}</div>` : ''}${view === 'trash' ? `<div class="dash-trash-choices"><section>${icon('works')}<h2>我的作品回收站</h2><p>${value.mode === 'cloud' ? '查看已删除的私人作品，预览后恢复。' : '此浏览器中的作品暂不支持回收站。账号作品删除后可在这里恢复。'}</p>${actionButton(value.mode === 'cloud' ? 'trash-private' : 'account', value.mode === 'cloud' ? '打开回收站' : account.action, null, 'dash-secondary')}</section><section>${icon('people')}<h2>协作作品回收站</h2><p>所有者可查看和恢复已删除的协作作品。</p>${actionButton(value.mode === 'cloud' ? 'trash-collab' : 'account', value.mode === 'cloud' ? '打开协作回收站' : account.action, null, 'dash-secondary')}</section></div>` : `<div class="dash-toolbar"><label class="dash-search">${icon('search')}<input type="search" data-dash-search aria-label="搜索作品" placeholder="搜索作品名称" value="${escapeHtml(query)}" maxlength="200"></label><div class="dash-filters">${view !== 'collab' ? `<label><span class="dash-sr-only">作品类型</span><select data-dash-type data-dash-focus="type" aria-label="作品类型"><option value="all" ${type === 'all' ? 'selected' : ''}>全部类型</option><option value="flow" ${type === 'flow' ? 'selected' : ''}>流程图</option><option value="mind" ${type === 'mind' ? 'selected' : ''}>思维导图</option></select></label>` : ''}<div class="dash-view-switch" aria-label="显示方式"><button type="button" data-dash-layout="grid" data-dash-focus="layout:grid" aria-label="网格视图" aria-pressed="${layout === 'grid'}">${icon('grid')}</button><button type="button" data-dash-layout="list" data-dash-focus="layout:list" aria-label="列表视图" aria-pressed="${layout === 'list'}">${icon('list')}</button></div></div></div><div class="dash-result-status" role="status">${value.loading ? '正在更新…' : `${matching.length} 份作品`}${busy ? '，正在处理…' : ''}${type !== 'all' ? ' · 类型筛选仅用于私人作品，协作作品仍显示' : ''}</div>${matching.length ? `<div class="dash-works is-${layout}" aria-busy="${!!value.loading}">${matching.slice(0, limit).map(item => itemMarkup(item, value)).join('')}</div>${matching.length > limit ? actionButton('more', `显示更多（还有 ${matching.length - limit} 份）`, null, 'dash-load-more') : ''}` : emptyMarkup(value, error)}`}</div></section>`;
     shell.querySelector('[data-dash-action="refresh"]')?.setAttribute('aria-label', '刷新作品列表');
     if (searchFocused) { const input = shell.querySelector('[data-dash-search]'); input?.focus(); try { input?.setSelectionRange(selection, selection); } catch { /* Search inputs may not expose text selection. */ } }
     else if (focusKey && !dialog.open) focus(focusKey);
@@ -178,7 +187,14 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
     } else if (action === 'move') {
       title = '移动到作品集'; description = item.name;
       const placement = value.placements.find(place => place.kind === item.kind && place.documentId === item.id);
-      field = `<label class="dash-form-field" for="${prefix}-collection">选择作品集<select id="${prefix}-collection" name="collection" ${pending ? 'disabled' : ''}><option value="">不归入作品集</option>${value.collections.map(entry => `<option value="${escapeHtml(entry.id)}" ${(context.value ?? placement?.collectionId) === entry.id ? 'selected' : ''}>${escapeHtml(entry.name)}</option>`).join('')}</select></label>${!value.collections.length ? '<p class="dash-dialog-note">还没有作品集。可先取消，再从左栏创建一个。</p>' : ''}`; confirm = '移动';
+      if (context.createCollection) {
+        field = `<label class="dash-form-field" for="${prefix}-name">新作品集名称（最多 60 个字）<input id="${prefix}-name" name="name" autocomplete="off" maxlength="120" required value="${escapeHtml(context.newCollectionName || '')}" ${pending || context.createdCollection ? 'disabled' : ''}></label>${context.createdCollection ? '<p class="dash-dialog-note">作品集已创建，重试将继续移动，不会重复创建。</p>' : !value.collections.length ? '<p class="dash-dialog-note">创建作品集后，这份作品会自动移入其中。</p>' : ''}<button type="button" class="dash-inline-action" data-dash-move-existing ${pending ? 'disabled' : ''}>${value.collections.length ? '选择已有作品集' : '暂不归入作品集'}</button>`;
+        confirm = context.createdCollection ? '继续移动' : '创建并移动';
+      } else {
+        const collections = context.createdCollection && !value.collections.some(entry => entry.id === context.createdCollection.id) ? [...value.collections, context.createdCollection] : value.collections;
+        field = `<label class="dash-form-field" for="${prefix}-collection">选择作品集<select id="${prefix}-collection" name="collection" ${pending ? 'disabled' : ''}><option value="">不归入作品集</option>${collections.map(entry => `<option value="${escapeHtml(entry.id)}" ${(context.value ?? placement?.collectionId) === entry.id ? 'selected' : ''}>${escapeHtml(entry.name)}</option>`).join('')}</select></label>${typeof onCreateCollection === 'function' ? `<button type="button" class="dash-inline-action" data-dash-move-create ${pending ? 'disabled' : ''}>${icon('plus')}新建作品集</button>` : ''}`;
+        confirm = '移动';
+      }
     } else if (action === 'delete-collection') {
       title = '删除作品集'; description = `删除“${collection.name}”后，里面的作品仍会保留，只解除归类。`; confirm = '删除作品集';
     } else {
@@ -191,7 +207,30 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
     if (['rename', 'delete', 'move'].includes(action) && !item) return;
     if (['rename', 'delete'].includes(action) && item.kind !== 'private') return;
     if (['rename-collection', 'delete-collection'].includes(action) && !collection) return;
-    openDialog({ action, item, collection, focusKey: item ? `menu:${item.kind}:${item.id}` : collection ? `view:collection:${collection.id}` : 'view:' + view });
+    openDialog({ action, item, collection, createCollection: action === 'move' && !value.collections.length && typeof onCreateCollection === 'function', focusKey: item ? `menu:${item.kind}:${item.id}` : collection ? `view:collection:${collection.id}` : 'view:' + view });
+  }
+  async function createCollectionAndMove(context, name) {
+    const current = () => owns(context.ticket) && dialogContext === context && dialog.open;
+    if (!current()) return false;
+    if (!context.createdCollection) {
+      if (context.creationConfirmed) throw new Error('作品集已创建，但无法确认目标。请关闭此窗口，刷新列表后选择作品集。');
+      const knownIds = new Set(state().collections.map(entry => entry.id));
+      const result = await onCreateCollection(name);
+      if (result === false) throw new Error('作品集未创建，请重试。');
+      context.creationConfirmed = true;
+      const created = result?.collections?.filter(entry => !knownIds.has(entry.id) && entry.name === name);
+      if (created?.length !== 1 || typeof created[0].id !== 'string') throw new Error('作品集已创建，但无法确认目标。请关闭此窗口，刷新列表后选择作品集。');
+      context.createdCollection = created[0];
+    }
+    if (!current()) {
+      // Creation was already acknowledged. A cancelled dialog must not move the
+      // work, but its collection still belongs in the current account's list.
+      if (sameScope(context.ticket) && typeof onRefresh === 'function') await onRefresh();
+      return false;
+    }
+    const result = await onMove(reference(context.item), context.createdCollection.id);
+    if (result === false) throw new Error('作品集已创建，作品尚未移入，请重试。');
+    return result;
   }
   shell.addEventListener('click', event => {
     if (!visible || state().scope !== scope) { render(); return; }
@@ -219,17 +258,31 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
   shell.addEventListener('compositionend', event => { if (event.target.matches('[data-dash-search]')) { composing = false; query = event.target.value; limit = 48; render(); } });
   shell.addEventListener('input', event => { if (event.target.matches('[data-dash-search]')) { query = event.target.value; limit = 48; if (!composing && !event.isComposing) render(); } });
   shell.addEventListener('change', event => { if (event.target.matches('[data-dash-type]')) { type = event.target.value; limit = 48; render(); } });
-  dialog.addEventListener('input', event => { if (dialogContext && event.target.name === 'name') dialogContext.value = event.target.value; });
+  dialog.addEventListener('input', event => { if (dialogContext && event.target.name === 'name') { if (dialogContext.action === 'move' && dialogContext.createCollection) dialogContext.newCollectionName = event.target.value; else dialogContext.value = event.target.value; } });
   dialog.addEventListener('change', event => { if (dialogContext && event.target.name === 'collection') dialogContext.value = event.target.value; });
-  dialog.addEventListener('click', event => { if (event.target.closest('[data-dash-close]')) closeDialog(); });
+  dialog.addEventListener('click', event => {
+    if (event.target.closest('[data-dash-close]')) { closeDialog(); return; }
+    const context = dialogContext;
+    if (!context || context.pending || context.action !== 'move' || !owns(context.ticket)) return;
+    if (event.target.closest('[data-dash-move-create]') && typeof onCreateCollection === 'function') context.createCollection = true;
+    else if (event.target.closest('[data-dash-move-existing]')) { context.createCollection = false; if (context.createdCollection) context.value = context.createdCollection.id; }
+    else return;
+    context.error = ''; renderDialog(); dialog.querySelector('input,select,[data-dash-confirm]')?.focus();
+  });
   dialog.addEventListener('cancel', event => { event.preventDefault(); closeDialog(); });
   dialog.addEventListener('close', () => { if (!dialog.open) dialogContext = null; });
   dialog.addEventListener('submit', event => {
     event.preventDefault(); const context = dialogContext;
     if (!context || context.pending || !owns(context.ticket)) return;
     const name = dialog.querySelector('[name="name"]')?.value.trim();
-    if (['new-collection', 'rename-collection', 'rename'].includes(context.action) && !name) { context.error = '请输入名称'; renderDialog(); dialog.querySelector('input')?.focus(); return; }
-    if (['new-collection', 'rename-collection'].includes(context.action) && [...name].length > 60) { context.error = '作品集名称最多 60 个字'; renderDialog(); dialog.querySelector('input')?.focus(); return; }
+    const creatingOnMove = context.action === 'move' && context.createCollection;
+    if ((['new-collection', 'rename-collection', 'rename'].includes(context.action) || creatingOnMove) && !name) { context.error = '请输入名称'; renderDialog(); dialog.querySelector('input')?.focus(); return; }
+    if ((['new-collection', 'rename-collection'].includes(context.action) || creatingOnMove) && [...name].length > 60) { context.error = '作品集名称最多 60 个字'; renderDialog(); dialog.querySelector('input')?.focus(); return; }
+    if (creatingOnMove) {
+      context.newCollectionName = name;
+      perform(() => createCollectionAndMove(context, name), [], { refresh: true, success: '作品已移入新作品集。', context });
+      return;
+    }
     const { action, item, collection } = context;
     const operations = {
       rename: [onRename, [item && reference(item), name], '作品已重命名。'],

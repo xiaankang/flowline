@@ -6,7 +6,7 @@ import { createDiagram, createNode, createEdge, clone, uid, nodeMarkup, diagramT
 import { DiagramCanvas } from './canvas.js';
 import { installEnhancements } from './enhancements.js';
 import { installTemplatePicker } from './template-picker.js';
-import { installAiPanel } from './ai-panel.js';
+import { installAiPanel, storeAiSignInDraft, consumeAiSignInDraft } from './ai-panel.js';
 import { installShapeLibrary, setShapeDragImage, shapeOptions, edgeInspector, edgePreset, connectionPreview, EDGE_ROUTES, EDGE_STYLES, EDGE_ARROWS } from './elements-ui.js';
 import { instantiateTemplate, createTemplateStore } from './template-store.js';
 import { createCloudWorkspace } from './cloud-workspace.js';
@@ -39,7 +39,7 @@ let dashboardData = { rooms: [], collections: [], placements: [], loading: false
 let acceptedRoute = location.pathname + location.search + location.hash, dashboardReady = false, newCollectionTarget = null;
 let activeRoom = null, roomBaseline = null, privateDocId = null, collab, collabUI, roomRecovery = null, lostRoomRecovery = null, receivingRoom = false;
 let cloudLocalError=null;
-let account = null, workspaceMode = 'local', cloudTemplates = [], accountUI, workspaceLocked = true, identityTask = null;
+let account = null, workspaceMode = 'local', cloudTemplates = [], accountUI, workspaceLocked = true, identityTask = null, identityOptions = null;
 const cloud = createCloudWorkspace({
   draftStore:createPersistentDraftStore(),
   onStatus(state, message, detail) {
@@ -181,7 +181,7 @@ async function restoreDeletedFile(value) {
   const subject=account?.subject;flushEditors();await cloud.flush();
   if(subject!==account?.subject||workspaceMode!=='cloud'||activeRoom||workspaceLocked)throw new Error('空间已变化，请重新恢复');
   const restored=validateDiagram(value);
-  if(documents.some(item=>item.id===restored.id))throw new Error('文件已恢复，请从“我的文件”打开');
+  if(documents.some(item=>item.id===restored.id))throw new Error('作品已恢复，请从工作台的“我的作品”打开');
   restored.updatedAt=new Date().toISOString();
   const candidate=validateWorkspace({...workspaceSnapshot(),documents:[...documents,restored],currentId:restored.id});
   cloud.enqueue(candidate);documents.push(restored);
@@ -362,7 +362,7 @@ function confirmDeleteFile(id){
       if(workspaceMode==='cloud')cloud.enqueue(validateWorkspace({...workspaceSnapshot(),documents:remaining,currentId:remaining.length?next.id:null}));
       documents=remaining;histories.delete(id);doc=next;history();canvas.setDocument(doc,{fit:true});setLibrary(doc.kind);
       if(workspaceMode==='local')persist();updateChrome();
-      if(workspaceMode==='cloud')await cloud.flush();await showDashboard('private');toast(recoverable?'已移入回收站，可在“我的文件”中恢复':'文件已删除');
+      if(workspaceMode==='cloud')await cloud.flush();await showDashboard('private');toast(recoverable?'已移入回收站，可在工作台的“回收站”中恢复':'文件已删除');
     }catch(error){if(workspaceMode==='cloud'&&cloud.getError()?.discardable){const confirmed=cloud.discardRejected();replaceWorkspace(confirmed.workspace);await showDashboard('private');toast('删除未完成，文件仍在原处：'+error.message);}else toast(error.message);if(button.isConnected)button.disabled=false;}
   };
 }
@@ -397,7 +397,7 @@ $('.brand').addEventListener('click',e=>{e.preventDefault();showDashboard();});
 // permissions remain in their existing stores.
 function dashboardScope() {return `${workspaceMode}:${account?.subject || 'browser-local'}`;}
 function dashboardState() {
-  return {...dashboardData,scope:dashboardScope(),mode:workspaceMode,accountName:account?.displayName || account?.name || '',documents, currentId:documents.some(item=>item.id===doc.id)?doc.id:currentId,
+  return {...dashboardData,scope:dashboardScope(),mode:workspaceMode,accountName:account?.displayName || account?.name || '',accountState:account,documents, currentId:documents.some(item=>item.id===doc.id)?doc.id:currentId,
     notice:workspaceMode==='cloud'&&(cloud.hasPending()||cloudLocalError)?'有修改尚未保存。可在账号菜单查看保存状态、重试或下载备份。':storageBlocked?'另一窗口已修改本地作品或存储不可用。请先从账号菜单下载备份，再刷新页面。':dashboardData.notice};
 }
 function setHomeChrome(value) {
@@ -669,10 +669,10 @@ const templateStorage={
     cloud.enqueue(candidate);cloudTemplates=candidate.templates;
   }
 };
-function replaceWorkspace(next) {
+function replaceWorkspace(next,{keepAiPanel=false}={}) {
   cloudLocalError=null;resetRoom();workspaceLibraryUI?.reset();collabLibraryUI?.reset();outlineUI?.reset();navigationUI?.reset();
   enhancedUI?.finishEdit(false,false);enhancedUI?.closeMenus();canvas.cancelAction();canvas.setFormatPainter(null);aiUI?.reset();templateUI?.reset();
-  if($('#modal').open)$('#modal').close();$('#modal-content').replaceChildren();
+  if(!keepAiPanel){if($('#modal').open)$('#modal').close();$('#modal-content').replaceChildren();}
   clipboard=null;histories.clear();fileFilters={query:'',kind:'all'};
   documents=clone(next.documents);
   currentId=next.currentId;doc=documents.find(d=>d.id===currentId)||documents[0]||createDiagram('blank');currentId=documents.some(d=>d.id===doc.id)?doc.id:null;
@@ -688,6 +688,36 @@ function readLocalWorkspace({includeTemplates=true}={}) {
   if(new Set(checked.map(d=>d.id)).size!==checked.length)throw new Error('本地文件编号重复');
   return {version:1,documents:checked,currentId:data.currentId||null,templates:includeTemplates?createTemplateStore(localStorage).list():[]};
 }
+function accountForNavigation() {
+  if(!account?.signInUrl)return account;
+  return {...account,signInUrl:signInDestination(account.signInUrl,location.pathname+location.search+location.hash)};
+}
+function signInDestination(value,returnTo) {
+  if(typeof value!=='string'||!value.trim())return '';
+  try{
+    const login=new URL(value,location.href);
+    if(!['http:','https:'].includes(login.protocol)||login.username||login.password)return '';
+    if(login.origin===location.origin&&['/auth','/signin-with-chatgpt'].includes(login.pathname))login.searchParams.set('return_to',returnTo);
+    return login.origin===location.origin?login.pathname+login.search+login.hash:login.href;
+  }catch{return '';}
+}
+async function signInForAi(draft) {
+  const subject=account?.subject, signInUrl=account?.signInUrl, returnURL=new URL(location.href);
+  if(!signInDestination(signInUrl,returnURL.pathname+returnURL.search+returnURL.hash)){toast('暂时无法获取登录地址，请刷新账号状态后重试。');return false;}
+  if(!await flushBeforeLeaving()||subject!==account?.subject)return false;
+  // Only the user's new-generation prompt may cross this explicit login boundary.
+  // Current diagrams, selected nodes and AI proposals remain account-scoped.
+  let stored=false;try{stored=storeAiSignInDraft(sessionStorage,draft);}catch{}
+  if(draft?.mode==='generate'&&!stored){toast('暂时无法保留输入，请先复制你的文字后再登录。');return false;}
+  if(stored)returnURL.searchParams.set('ai','resume');
+  window.location.assign(signInDestination(signInUrl,returnURL.pathname+returnURL.search+returnURL.hash));return true;
+}
+function resumeAiAfterSignIn() {
+  const url=new URL(location.href);if(url.searchParams.get('ai')!=='resume')return;
+  url.searchParams.delete('ai');window.history.replaceState(null,'',url.pathname+url.search+url.hash);
+  let draft=null;try{draft=consumeAiSignInDraft(sessionStorage);}catch{}
+  if(account?.authenticated&&draft)aiUI.show('generate',draft);
+}
 async function fetchAccount() {
   const response=await fetch('/api/account',{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(15000)});
   const next=await response.json();if(!response.ok)throw new Error(next.error?.message||'暂时无法确认账号');
@@ -697,7 +727,7 @@ async function fetchAccount() {
 async function flushBeforeLeaving() {
   if(typeof outlineUI!=='undefined'&&outlineUI?.hasPending()&&await outlineUI.flush()===false)return false;
   if(workspaceLocked)return false;
-  if(activeRoom){if(workspaceMode==='cloud')await cloud.retry();await leaveRoom({navigate:false});return true;}
+  if(activeRoom){if(workspaceMode==='cloud')await cloud.retry();await leaveRoom({navigate:false,close:false});return true;}
   canvas.cancelAction();enhancedUI?.suspend();commit();
   if(workspaceMode==='cloud'){if(cloudLocalError&&!persist())throw cloudLocalError;await cloud.retry();return true;}
   return persist();
@@ -775,7 +805,7 @@ function importWorkspaceBackup(value) {
   };
 }
 function installAccountPanel() {
-  accountUI=installAccountUI({getAccount:()=>account,getMode:()=>workspaceMode,getSaveState:()=>workspaceMode==='cloud'&&!activeRoom?{...cloud.getSaveState(),...(cloudLocalError?{backupAvailable:false,backupError:cloudLocalError.message}:{})}:null,showModal,closeModal,modalHeader,toast,
+  accountUI=installAccountUI({getAccount:accountForNavigation,getMode:()=>workspaceMode,getSaveState:()=>workspaceMode==='cloud'&&!activeRoom?{...cloud.getSaveState(),...(cloudLocalError?{backupAvailable:false,backupError:cloudLocalError.message}:{})}:null,showModal,closeModal,modalHeader,toast,
     hasPending:()=>!!collab?.hasPending()||(workspaceMode==='cloud'&&(cloud.hasPending()||!!cloudLocalError)),onUseLocal:useLocal,onUseCloud:useCloud,
     onImportLocal:importLocalWorkspace,onExportWorkspace:exportWorkspace,onConfigureModel:()=>configureModel(),
     onRetrySave:async()=>{if(activeRoom){await collab.retry();toast('协作内容已同步');}else{if(cloudLocalError&&!persist())throw cloudLocalError;await cloud.retry();toast('已保存到私有云空间');}return true;},
@@ -788,10 +818,11 @@ async function initializeAccount() {
     if(account.allowed){const loaded=await cloud.load(account);workspaceMode='cloud';replaceWorkspace(loaded.workspace);renderCloudSaveStatus();}
   } catch(error){loadNotice='云端空间暂不可用，当前为本地工作台。';toast(loadNotice);}
   finally{setWorkspaceLock(false);accountUI.update();}
-  await routeDashboard({initial:true});
+  await routeDashboard({initial:true});resumeAiAfterSignIn();
 }
-async function refreshAccount() {
-  if(identityTask)return identityTask;
+async function refreshAccount(options={}) {
+  if(identityTask){if(typeof options.keepAiPanel==='function')identityOptions=options;return identityTask;}
+  identityOptions=options;
   identityTask=(async()=>{
     const old=account, wasCloud=workspaceMode==='cloud', needsIdentityLock=wasCloud||!!activeRoom||workspaceLocked;
     let identityChanged=false;
@@ -801,18 +832,21 @@ async function refreshAccount() {
       const changed=old?.subject!==next.subject||old?.allowed!==next.allowed||(wasCloud&&!cloud.getSnapshot());
       if(changed){
         // A new login must never inherit in-memory documents, templates or AI drafts.
-        identityChanged=true;setWorkspaceLock(true);aiUI?.reset();
+        // Keep an explicitly refreshed pending user's input until cloud loading
+        // succeeds, so a failed load still has a usable dialog and retry action.
+        const keepAiPanel=()=>old?.subject===next.subject&&old?.role==='pending'&&!old?.allowed&&next.allowed&&typeof identityOptions?.keepAiPanel==='function'&&identityOptions.keepAiPanel()===true;
+        identityChanged=true;setWorkspaceLock(true);if(!keepAiPanel())aiUI?.reset();
         if(lostRoomRecovery?.subject!==next.subject)lostRoomRecovery=null;
         if(typeof advancedUI!=='undefined')advancedUI?.reset();modelSettingsUI?.reset();workspaceLibraryUI?.reset();collabLibraryUI?.reset();outlineUI?.reset();navigationUI?.reset();
         cloud.reset();
-        if(next.allowed){const loaded=await cloud.load(next);account=next;workspaceMode='cloud';replaceWorkspace(loaded.workspace);renderCloudSaveStatus();}
+        if(next.allowed){const loaded=await cloud.load(next);const keepPanel=keepAiPanel();account=next;workspaceMode='cloud';replaceWorkspace(loaded.workspace,{keepAiPanel:keepPanel});renderCloudSaveStatus();}
         else{account=next;workspaceMode='local';storageBlocked=false;replaceWorkspace(readLocalWorkspace({includeTemplates:false}));persist();}
       }
       account=next;if(lostRoomRecovery?.subject!==next.subject)lostRoomRecovery=null;setWorkspaceLock(false);collab?.resume();updateRecoveryEntry();accountUI?.update();return account;
     } catch(error){
       if(needsIdentityLock||identityChanged){setWorkspaceLock(true,'暂时无法确认账号。画布已锁定，恢复连接后重试。');const button=document.createElement('button');button.className='button primary';button.textContent='重新确认账号';button.onclick=()=>refreshAccount();$('#workspace-lock').append(button);}
       throw error;
-    } finally{identityTask=null;if(homeVisible&&!workspaceLocked)refreshDashboard().catch(()=>{});}
+    } finally{identityTask=null;identityOptions=null;if(homeVisible&&!workspaceLocked)refreshDashboard().catch(()=>{});}
   })();return identityTask;
 }
 window.addEventListener('beforeunload',event=>{if((typeof outlineUI!=='undefined'&&outlineUI?.hasPending())||collab?.hasPending()||roomRecovery||lostRoomRecovery||(workspaceMode==='cloud'&&(cloud.hasPending()||!!cloudLocalError))){event.preventDefault();event.returnValue='';}});
@@ -867,11 +901,11 @@ function returnToPrivate({navigate=true}={}) {
   if(navigate){if(documents.length)enterEditor();else{setHomeChrome(true);writeViewRoute('home');dashboardUI?.show();refreshDashboard().catch(()=>{});}}
   $('#save-status').textContent=workspaceMode==='cloud'?(cloud.hasPending()?'私有文件有修改待保存':'已保存到私有云空间'):'已保存到此浏览器';
 }
-async function leaveRoom({recover=false,navigate=true}={}) {
+async function leaveRoom({recover=false,navigate=true,close=true}={}) {
   if(!activeRoom)return true;
   canvas.cancelAction();enhancedUI?.suspend();commitRoom();
   if(!recover){if(roomRecovery)throw new Error('有未提交草稿，请先在协作详情导出或保存私人副本');await collab.flush();}
-  returnToPrivate({navigate});closeModal();return true;
+  returnToPrivate({navigate});if(close)closeModal();return true;
 }
 async function openRoom(id) {
   if(!account?.allowed)throw new Error('请先登录，并等待好友申请获批');
@@ -894,7 +928,7 @@ async function createRoom({name}={}) {
   const result=await response.json();if(!response.ok)throw new Error(result.error?.message||'创建协作图失败');
   if(account?.subject!==subject)throw new Error('账号已切换，请在对应账号的协作列表中查看新文件');
   if(!result.room?.id)throw new Error('创建结果无效，请先刷新协作列表确认');
-  await openRoom(result.room.id);toast('协作副本已创建，原文件保留。请添加成员后分享链接');return true;
+  await openRoom(result.room.id);collabUI.show('members');return true;
 }
 async function recoverRoomCopy() {
   const draft=clone(roomRecovery||doc);
@@ -948,7 +982,7 @@ enhancedUI=installEnhancements({canvas,getDoc:()=>doc,commit,toast,actions,copyS
 templateUI=installTemplatePicker({storage:templateStorage,getLocation:()=>workspaceMode==='cloud'?'当前账号的云端空间':'此浏览器',getDoc:()=>doc,onCreate:createDashboardDocument,showModal,modalHeader,preview,icon,toast});
 function configureModel(options={}) {canvas.cancelAction();enhancedUI?.suspend();commit();modelSettingsUI.show(options);}
 modelSettingsUI=installModelSettingsUI({getAccount:()=>account,showModal,modalHeader,closeModal,toast});
-aiUI=installAiPanel({getAccount:()=>account,onConfigureModel:configureModel,getDoc:()=>doc,getSelection:()=>canvas.getSelection(),onCreate:createDashboardDocument,onApply:(next,snapshot)=>{if(!canEdit()){toast('当前协作图只有查看权限，请保存为新文件');return false;}return applyAiDiagram(next,snapshot);},showModal,modalHeader,preview,icon,toast});
+aiUI=installAiPanel({getAccount:()=>account,onSignIn:signInForAi,onAccountRefresh:refreshAccount,onOpenAccount:()=>accountUI.show(),onConfigureModel:configureModel,getDoc:()=>doc,getSelection:()=>canvas.getSelection(),onCreate:createDashboardDocument,onApply:(next,snapshot)=>{if(!canEdit()){toast('当前协作图只有查看权限，请保存为新文件');return false;}return applyAiDiagram(next,snapshot);},showModal,modalHeader,preview,icon,toast});
 installCollaboration();
 navigationUI=installDiagramNavigation({canvas,getDocument:()=>doc,getScope:()=>`${account?.subject||'browser-local'}:${workspaceMode}:${activeRoom?'room:'+activeRoom.id:'doc:'+doc.id}`,beforeNavigate:async()=>{if(await outlineUI?.flush()===false)return false;flushEditors();return true;},onStatus:toast});
 outlineUI=installOutlineUI({getDocument:()=>doc,getSelection:()=>canvas.getSelection(),canEdit,apply:(next,base)=>applyDocumentChange(next,base),focusNode:id=>navigationUI.focusNode(id),toast});
@@ -959,7 +993,7 @@ collabLibraryUI=installCollabLibraryUI({getAccount:()=>account,getRoom:()=>activ
   prepare:async()=>{if(await outlineUI?.flush()===false)throw new Error('请先处理大纲中的未应用修改');flushEditors();if(roomRecovery)throw new Error('有未提交草稿，请先保存私人副本或导出备份');return collab.prepareVersionRestore();},
   restoreVersion:async(base,next)=>{if(!canEdit())throw new Error('当前仅可查看协作图');if(await outlineUI?.flush()===false)throw new Error('请先处理大纲中的未应用修改');flushEditors();if(roomRecovery)throw new Error('有未提交草稿，请先保留副本');await collab.restoreVersion(base.diagram,next,{revision:base.revision,generation:base.generation});canvas.setDocument(doc,{fit:true});updateChrome();return true;},
   deleteRoom:async(base)=>{
-    const id=activeRoom?.id,subject=account?.subject;if(!id||activeRoom.role!=='owner')throw new Error('只有房主可以删除协作文件');
+    const id=activeRoom?.id,subject=account?.subject;if(!id||activeRoom.role!=='owner')throw new Error('只有所有者可以删除协作文件');
     if(await outlineUI?.flush()===false)throw new Error('请先处理大纲中的未应用修改');flushEditors();if(roomRecovery)throw new Error('有未提交草稿，请先保留副本');await collab.flush();
     if(id!==activeRoom?.id||subject!==account?.subject)throw new Error('当前文件或账号已改变');
     if(JSON.stringify(collab.getDoc())!==JSON.stringify(base.diagram))throw new Error('协作图已有新修改，请刷新预览后再删除');

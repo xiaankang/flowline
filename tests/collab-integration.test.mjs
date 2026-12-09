@@ -38,7 +38,7 @@ function harness(t) {
     createElement: () => ({}), addEventListener(type, handler) { listeners.set(type, handler); } };
   const c = vm.createContext({
     homeVisible:false, enterEditor() {}, refreshDashboard:async()=>true,
-    aiUI:null,modelSettingsUI:null,workspaceLibraryUI:null,collabLibraryUI:null,outlineUI:null,navigationUI:null,cloudLocalError:null,renderCloudSaveStatus(){},account: identity('alice'), accountUI: { update() {} }, workspaceMode: 'local', workspaceLocked: false, identityTask: null,
+    aiUI:null,modelSettingsUI:null,workspaceLibraryUI:null,collabLibraryUI:null,outlineUI:null,navigationUI:null,cloudLocalError:null,renderCloudSaveStatus(){},account: identity('alice'), accountUI: { update() {} }, workspaceMode: 'local', workspaceLocked: false, identityTask: null, identityOptions: null,
     documents: [privateDoc], doc: privateDoc, activeRoom: { id: diagram.id, name: diagram.name, role: 'editor' },
     privateDocId: privateDoc.id, roomBaseline: null, roomRecovery: null, lostRoomRecovery: null, receivingRoom: false,
     collab: null, collabUI: null, document, Blob, URL, clone, serializeDiagram, validateDiagram,
@@ -78,7 +78,7 @@ function harness(t) {
   assert.ok(getterStart >= 0 && getterEnd > getterStart, 'Missing enhancements getDraft boundary');
   c.enhancedUI.getDraft = vm.runInContext(`({${enhancements.slice(getterStart, getterEnd)}}).getDraft`, c);
   vm.runInContext(section('function commit(', 'async function restore('), c);
-  vm.runInContext(section('async function refreshAccount()', '// Collaboration is a separate'), c);
+  vm.runInContext(section('async function refreshAccount(', '// Collaboration is a separate'), c);
   vm.runInContext(section('function updateRecoveryEntry()', 'async function leaveRoom('), c);
   vm.runInContext(section('function installCollaboration()', '\nenhancedUI=installEnhancements'), c);
   c.installCollaboration();

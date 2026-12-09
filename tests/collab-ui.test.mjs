@@ -29,8 +29,8 @@ function harness(t, currentRoom = null, extra = {}) {
     getDoc: () => ({ name: '私人测试图', nodes: [{ id: 'node-1', label: '<script>节点名称</script>' }, { id: 'node-2', label: '另一个节点' }], edges: [] }),
     showModal() {
       if (panel) panel.isConnected = false;
-      const live = { innerHTML: '' };
-      panel = { isConnected: true, value: '', handlers: new Map(), set innerHTML(value) { this.value = value; panelWrites++; }, get innerHTML() { return this.value; }, setAttribute() {}, addEventListener(type, callback) { this.handlers.set(type, callback); }, querySelector(selector) { return selector === '[data-collab-live]' && this.value.includes('data-collab-live') ? live : selector === '[data-collab-link]' ? { select() { selectedLink = true; } } : null; } };
+      const live = { innerHTML: '' }, recovery = { open: false };
+      panel = { isConnected: true, value: '', handlers: new Map(), set innerHTML(value) { this.value = value; recovery.open = /data-collab-recovery\s+open/.test(value); panelWrites++; }, get innerHTML() { return this.value; }, setAttribute() {}, addEventListener(type, callback) { this.handlers.set(type, callback); }, querySelector(selector) { return selector === '[data-collab-live]' && this.value.includes('data-collab-live') ? live : selector === '[data-collab-recovery]' && this.value.includes('data-collab-recovery') ? recovery : selector === '[data-collab-link]' ? { select() { selectedLink = true; } } : null; } };
       modal.open = true;
     },
     closeModal: () => modal.close(), modalHeader: () => '', toast: message => notices.push(message),
@@ -51,6 +51,7 @@ function harness(t, currentRoom = null, extra = {}) {
     setRoom(value) { state = value; api.update(); },
     setAccount(value) { identity = value; api.update(); },
     counts: () => ({ closes, panelWrites, barWrites, selectedLink }),
+    recoveryOpen: () => panel?.querySelector('[data-collab-recovery]')?.open,
   };
 }
 
@@ -62,8 +63,31 @@ test('creating collaboration explicitly preserves the private original and deleg
 });
 
 test('anonymous users get an account entry and do not issue room requests', t => {
-  const h = harness(t); h.setAccount({ authenticated: false, allowed: false }); h.show('list');
-  assert.match(h.html(), /登录并获准访问/); assert.match(h.html(), /打开账号面板/); assert.equal(h.requests.length, 0);
+  let navigated = 0;
+  const h = harness(t, null, { onOpenAccount() { navigated++; } }); h.setAccount({ authenticated: false, allowed: false }); h.show('list');
+  assert.match(h.html(), /登录后一起创作/); assert.match(h.html(), /登录账号/); assert.equal(h.requests.length, 0);
+  h.click({ collabAction: 'account' }); assert.equal(navigated, 1);
+});
+
+test('pending and blocked users see their actual access state without requesting rooms', t => {
+  const h = harness(t);
+  h.setAccount({ ...user, allowed: false, role: 'pending' }); h.show('list');
+  assert.match(h.html(), /你的申请已提交/); assert.doesNotMatch(h.html(), /申请使用协作功能/);
+  h.setAccount({ ...user, allowed: false, role: 'blocked' });
+  assert.match(h.html(), /账号已停用/); assert.doesNotMatch(h.html(), /申请使用协作功能/);
+  assert.equal(h.requests.length, 0);
+});
+
+test('creating a room can advance directly to invitations without closing the new panel', async t => {
+  let h;
+  h = harness(t, null, { onCreate: async () => {
+    h.setRoom({ ...room });
+    h.enqueue(json({ members: [owner] })); h.show('members');
+    return true;
+  } });
+  h.show(); h.submit('create'); await settle();
+  assert.equal(h.modal.open, true); assert.match(h.html(), /data-collab-add/);
+  assert.equal(h.requests.length, 1); assert.equal(h.requests[0].url, `/api/collab/rooms/${room.id}/members`);
 });
 
 test('room listing is identity-bound and escapes names, and an open hook may replace the modal', async t => {
@@ -152,4 +176,22 @@ test('blocked departure preserves the panel and recovery remains available', asy
   const h = harness(t, { ...room, role: 'editor', syncState: 'offline', hasPending: true }, { onLeave: async () => false }); h.show();
   h.click({ collabAction: 'leave' }); await settle();
   assert.equal(h.modal.open, true); assert.match(h.html(), /操作未完成/); assert.match(h.html(), /保存为私人副本/); assert.match(h.html(), /导出当前副本备份/);
+});
+
+test('recovery is secondary until a sync problem occurs and opening it preserves invitation input', async t => {
+  const h = harness(t, room); h.enqueue(json({ members: [owner] })); h.show('members'); await settle();
+  assert.equal(h.recoveryOpen(), false);
+  h.input('email', 'typing@example.invalid'); const before = h.counts().panelWrites;
+  h.setRoom({ ...room, syncState: 'offline', hasPending: true, error: '连接已断开' });
+  assert.equal(h.recoveryOpen(), true); assert.equal(h.counts().panelWrites, before);
+  h.enqueue(json({ members: [owner, { ...friend, email: 'typing@example.invalid' }] }));
+  h.submit('add'); await settle();
+  assert.equal(h.requests.at(-1).payload.email, 'typing@example.invalid');
+});
+
+test('done closes sharing without leaving the current collaborative document', async t => {
+  let leaves = 0;
+  const h = harness(t, { ...room, role: 'editor' }, { onLeave() { leaves++; return true; } }); h.show('members');
+  h.click({ collabAction: 'done' }); await settle();
+  assert.equal(h.modal.open, false); assert.equal(leaves, 0); assert.equal(h.bar.hidden, false);
 });

@@ -1,5 +1,5 @@
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
-const ROLES = { owner: '房主', editor: '可编辑', viewer: '仅查看' };
+const ROLES = { owner: '所有者', editor: '可编辑', viewer: '仅查看' };
 const STATES = { loading: '正在连接', synced: '已同步', pending: '有修改待同步', syncing: '正在同步', reconnecting: '正在重新连接', offline: '离线，改动尚未同步', error: '同步遇到问题', paused: '同步已暂停' };
 const messageOf = error => typeof error === 'string' ? error : error?.message || '';
 
@@ -7,7 +7,7 @@ export function installCollabUI({ getAccount, getRoomState, getDoc, showModal, c
   const modal = document.querySelector('#modal'), bar = document.querySelector('#collab-bar');
   let panel = null, epoch = 0, view = 'create', panelScope = '', panelRole = '', busy = '', loading = false, error = '', notice = '';
   let rooms = [], members = [], loaded = false, removeSubject = null, linkFallback = false, barMarkup = '', liveMarkupCache = '';
-  let draft = { name: '', email: '', role: 'editor' }, roleDrafts = new Map();
+  let draft = { name: '', email: '', role: 'editor' }, roleDrafts = new Map(), recoveryExpanded = false;
   const controllers = new Set();
   const account = () => getAccount?.() ?? null;
   const room = () => getRoomState?.() ?? null;
@@ -19,6 +19,7 @@ export function installCollabUI({ getAccount, getRoomState, getDoc, showModal, c
   const roomPath = id => `/api/collab/rooms/${encodeURIComponent(id)}`;
   const roomLink = () => room()?.id ? `${window.location.origin}/?collab=${encodeURIComponent(room().id)}` : '';
   const syncLabel = current => current.hasPending && current.syncState === 'synced' ? STATES.pending : STATES[current.syncState] || '正在确认同步状态';
+  const needsRecovery = current => !!current && (!!current.hasPending || !!messageOf(current.error) || ['error', 'offline', 'paused'].includes(current.syncState));
 
   function stopPanel() {
     epoch++; for (const controller of controllers) controller.abort(); controllers.clear();
@@ -62,26 +63,45 @@ export function installCollabUI({ getAccount, getRoomState, getDoc, showModal, c
 
   function gateMarkup() {
     const value = account();
-    const text = value?.loading ? '正在确认账号状态。' : value === null || value?.unavailable ? '暂时无法确认账号，请重新获取登录状态后再试。' : !value.authenticated ? '登录并获准访问后，可以和好友一起编辑协作副本。' : value.role === 'blocked' ? '当前账号的访问资格已停用。' : '你的账号还未获准访问，请先在账号面板提交申请或查看审核结果。';
-    return `<div class="collab-empty"><h3>先确认账号与访问资格</h3><p>${text}</p>${button('打开账号面板', 'account', 'primary', !onOpenAccount)}</div>`;
+    const [heading, text, action] = value?.loading
+      ? ['正在确认登录状态', '请稍候…', '正在确认…']
+      : value === null || value?.unavailable
+        ? ['暂时无法连接账号服务', '重新连接后即可继续分享与协作。', '重新连接']
+        : !value.authenticated
+          ? ['登录后一起创作', '登录账号后，即可邀请成员或打开与你共享的作品。', '登录账号']
+          : value.role === 'blocked'
+            ? ['账号已停用', '请联系站点管理员恢复访问。', '查看账号']
+            : value.role === 'pending'
+              ? ['等待管理员批准', '你的申请已提交。批准后即可邀请成员和加入协作。', '查看申请状态']
+              : ['申请使用协作功能', '向站点管理员申请访问，批准后即可开始协作。', '申请使用'];
+    return `<div class="collab-empty"><h3>${heading}</h3><p>${text}</p>${button(action, 'account', 'primary', !onOpenAccount || !!value?.loading)}</div>`;
   }
   function createMarkup() {
     if (room()) return `<div class="collab-empty"><h3>当前正在协作文件中</h3><p>返回私人文件后，再选择需要创建协作副本的图。</p>${button('返回私人文件', 'leave', 'primary', !!busy || !onLeave)}</div>`;
     const doc = getDoc?.();
-    return `<form data-collab-create class="collab-create-form"><div class="collab-source"><span>当前私人文件</span><strong>${esc(doc?.name || '未命名文件')}</strong><small>${doc?.nodes?.length || 0} 个图形 · ${doc?.edges?.length || 0} 条连线</small></div><label class="field">协作副本名称<input name="roomName" aria-label="协作副本名称" maxlength="120" required value="${esc(draft.name)}" ${busy ? 'disabled' : ''}></label><p class="collab-help">创建独立的协作副本，原文件保留。之后的协作修改不会改动私人原件。</p><p class="collab-help">适合最多 8 人的小型协作，联网时约 1 秒同步。创建后可按好友的登录邮箱添加成员。</p><div class="collab-form-actions">${button('查看协作文件', 'list', '', !!busy)}<button class="button primary" type="submit" ${busy || !onCreate ? 'disabled' : ''}>${busy === 'create' ? '正在创建…' : '创建协作副本'}</button></div></form>`;
+    return `<form data-collab-create class="collab-create-form"><div class="collab-source"><span>当前私人文件</span><strong>${esc(doc?.name || '未命名文件')}</strong><small>${doc?.nodes?.length || 0} 个图形 · ${doc?.edges?.length || 0} 条连线</small></div><label class="field">协作副本名称<input name="roomName" aria-label="协作副本名称" maxlength="120" required value="${esc(draft.name)}" ${busy ? 'disabled' : ''}></label><p class="collab-help">创建独立的协作副本，原文件保留。之后的协作修改不会改动私人原件。</p><p class="collab-help">适合最多 8 人的小型协作，创建后即可添加成员并分享链接。</p><div class="collab-form-actions">${button('查看协作文件', 'list', '', !!busy)}<button class="button primary" type="submit" ${busy || !onCreate ? 'disabled' : ''}>${busy === 'create' ? '正在创建…' : '创建并邀请'}</button></div></form>`;
   }
   function listMarkup() {
-    return `<div class="collab-section-heading"><p class="collab-help">这里只显示你有权访问的协作文件。</p>${button('协作回收站', 'trash', '', !!busy || !onTrash)}${button(loading ? '刷新中…' : '刷新列表', 'refresh-list', '', !!busy || loading)}</div>${loading && !loaded ? '<p class="collab-loading" role="status">正在读取协作文件…</p>' : loaded ? rooms.length ? `<ul class="collab-room-list">${rooms.map(item => `<li><button type="button" class="collab-room-open" data-collab-open="${esc(item.id)}" ${busy ? 'disabled' : ''}><span class="collab-room-icon" aria-hidden="true">↗</span><span class="collab-room-info"><strong>${esc(item.name)}</strong><small>${ROLES[item.role] || '协作者'}${Number.isFinite(Date.parse(item.updatedAt)) ? ` · ${esc(new Date(item.updatedAt).toLocaleDateString('zh-CN'))}更新` : ''}</small></span><span class="collab-role collab-role-${esc(item.role)}">${ROLES[item.role] || '协作者'}</span></button></li>`).join('')}</ul>` : '<div class="collab-empty"><h3>还没有协作文件</h3><p>从当前私人文件创建副本，或让房主用你的登录邮箱添加你。</p></div>' : ''}<div class="collab-form-actions">${room() ? button('返回当前协作', 'members', '', !!busy) : button('从当前图创建协作副本', 'create', 'primary-soft', !!busy)}</div>`;
+    return `<div class="collab-section-heading"><p class="collab-help">这里只显示你有权访问的协作文件。</p>${button('协作回收站', 'trash', '', !!busy || !onTrash)}${button(loading ? '刷新中…' : '刷新列表', 'refresh-list', '', !!busy || loading)}</div>${loading && !loaded ? '<p class="collab-loading" role="status">正在读取协作文件…</p>' : loaded ? rooms.length ? `<ul class="collab-room-list">${rooms.map(item => `<li><button type="button" class="collab-room-open" data-collab-open="${esc(item.id)}" ${busy ? 'disabled' : ''}><span class="collab-room-icon" aria-hidden="true">↗</span><span class="collab-room-info"><strong>${esc(item.name)}</strong><small>${ROLES[item.role] || '协作者'}${Number.isFinite(Date.parse(item.updatedAt)) ? ` · ${esc(new Date(item.updatedAt).toLocaleDateString('zh-CN'))}更新` : ''}</small></span><span class="collab-role collab-role-${esc(item.role)}">${ROLES[item.role] || '协作者'}</span></button></li>`).join('')}</ul>` : '<div class="collab-empty"><h3>还没有协作文件</h3><p>从当前私人文件创建副本，或让所有者用你的登录邮箱添加你。</p></div>' : ''}<div class="collab-form-actions">${room() ? button('返回当前协作', 'members', '', !!busy) : button('从当前图创建协作副本', 'create', 'primary-soft', !!busy)}</div>`;
   }
   function memberRow(member) {
     const subject = esc(member.subject), next = roleDrafts.get(member.subject) || member.role;
     const self = member.subject === account()?.subject;
-    return `<li class="collab-member"><div class="collab-member-info"><strong>${esc(member.name || '协作者')}${self ? '（我）' : ''}</strong><small>${esc(member.email || '')}</small><span class="collab-role collab-role-${esc(member.role)}">${ROLES[member.role]}</span></div>${member.role === 'owner' ? '<span class="collab-help">房主权限固定</span>' : `<div class="collab-member-controls"><select data-collab-role="${subject}" aria-label="${esc(member.name || '协作者')}的新权限" ${busy || loading ? 'disabled' : ''}><option value="editor" ${next === 'editor' ? 'selected' : ''}>可编辑</option><option value="viewer" ${next === 'viewer' ? 'selected' : ''}>仅查看</option></select><button type="button" class="button primary-soft" data-collab-save-role="${subject}" ${busy || loading || next === member.role ? 'disabled' : ''}>保存权限</button><button type="button" class="button collab-remove" data-collab-remove="${subject}" ${busy || loading ? 'disabled' : ''}>移除</button></div>`}${removeSubject === member.subject ? `<div class="collab-remove-confirm"><p>移除「${esc(member.name || '协作者')}」后，对方将无法继续打开或修改此协作文件。私人文件不受影响。</p><div>${button('取消', 'cancel-remove', '', !!busy)}<button type="button" class="button danger" data-collab-confirm-remove="${subject}" ${busy ? 'disabled' : ''}>确认移除</button></div></div>` : ''}</li>`;
+    return `<li class="collab-member"><div class="collab-member-info"><strong>${esc(member.name || '协作者')}${self ? '（我）' : ''}</strong><small>${esc(member.email || '')}</small><span class="collab-role collab-role-${esc(member.role)}">${ROLES[member.role]}</span></div>${member.role === 'owner' ? '' : `<div class="collab-member-controls"><select data-collab-role="${subject}" aria-label="${esc(member.name || '协作者')}的新权限" ${busy || loading ? 'disabled' : ''}><option value="editor" ${next === 'editor' ? 'selected' : ''}>可编辑</option><option value="viewer" ${next === 'viewer' ? 'selected' : ''}>仅查看</option></select><button type="button" class="button primary-soft" data-collab-save-role="${subject}" ${busy || loading || next === member.role ? 'disabled' : ''}>保存权限</button><button type="button" class="button collab-remove" data-collab-remove="${subject}" ${busy || loading ? 'disabled' : ''}>移除</button></div>`}${removeSubject === member.subject ? `<div class="collab-remove-confirm"><p>移除「${esc(member.name || '协作者')}」后，对方将无法继续打开或修改此协作文件。私人文件不受影响。</p><div>${button('取消', 'cancel-remove', '', !!busy)}<button type="button" class="button danger" data-collab-confirm-remove="${subject}" ${busy ? 'disabled' : ''}>确认移除</button></div></div>` : ''}</li>`;
   }
   function membersMarkup() {
     const current = room();
     if (!current) return '<div class="collab-empty"><h3>当前未打开协作文件</h3><p>请从协作文件列表选择一份文件。</p></div>';
-    return `<div data-collab-live>${liveMarkup(current)}</div><section class="collab-section"><div class="collab-section-heading"><h3>打开协作文件</h3>${button('复制协作链接', 'copy-link', 'primary-soft', !!busy)}</div><p class="collab-help">链接仅用于定位文件，不授予访问权限。请先添加成员，再把链接发给对方。</p>${linkFallback ? `<label class="field collab-link-fallback">复制未完成，请选择并复制下面的链接<input data-collab-link readonly aria-label="协作文件链接" value="${esc(roomLink())}"></label>` : ''}</section>${isOwner() ? `<section class="collab-section"><div class="collab-section-heading"><h3>成员权限 <span>${members.length} / 8</span></h3>${button(loading ? '刷新中…' : '刷新成员', 'refresh-members', '', !!busy || loading)}</div><p class="collab-help">按好友登录本站的邮箱添加，对方须已获准访问。不会发送邮件。</p>${loading && !loaded ? '<p class="collab-loading" role="status">正在读取成员…</p>' : loaded ? `<ul class="collab-member-list">${members.map(memberRow).join('')}</ul>` : ''}<form data-collab-add class="collab-add-form"><label class="field">好友的登录邮箱<input name="email" type="email" aria-label="好友登录邮箱" autocomplete="off" maxlength="320" required value="${esc(draft.email)}" ${busy || loading || !loaded || members.length >= 8 ? 'disabled' : ''}></label><label class="field">权限<select name="role" aria-label="新增成员权限" ${busy || loading || !loaded || members.length >= 8 ? 'disabled' : ''}><option value="editor" ${draft.role === 'editor' ? 'selected' : ''}>可编辑</option><option value="viewer" ${draft.role === 'viewer' ? 'selected' : ''}>仅查看</option></select></label><button class="button primary" type="submit" ${busy || loading || !loaded || members.length >= 8 ? 'disabled' : ''}>添加成员</button></form>${members.length >= 8 ? '<p class="collab-help">已达到 8 人上限。如需更换成员，请先移除一位。</p>' : ''}</section>` : '<p class="collab-help">只有房主可以添加成员、调整权限或移除成员。</p>'}<section class="collab-section"><h3>版本与回收站</h3><div class="collab-recovery-actions">${button('协作版本历史', 'history', '', !!busy || !onHistory)}${button('协作回收站', 'trash', '', !!busy || !onTrash)}${isOwner() ? button('移入协作回收站', 'delete-room', 'danger', !!busy || !onDelete) : ''}</div></section><section class="collab-section"><h3>当前副本与恢复</h3><p class="collab-help">私人副本会保留当前画布的内容，之后与你的协作文件独立。备份可保存尚未同步的修改。</p><div class="collab-recovery-actions">${button('保存为私人副本', 'recover', '', !!busy || !onRecoverCopy)}${button('导出当前副本备份', 'export-recovery', '', !!busy || !onExportRecovery)}${button('重新连接 / 重试同步', 'retry', '', !!busy || !onRetry)}</div></section><div class="collab-form-actions">${button('协作文件列表', 'list', '', !!busy)}${button('返回私人文件', 'leave', 'primary-soft', !!busy || !onLeave)}</div>`;
+    const inviteDisabled = busy || loading || !loaded || members.length >= 8;
+    return `<div data-collab-live>${liveMarkup(current)}</div>
+      ${isOwner() ? `<section class="collab-section collab-invite"><h3>邀请成员</h3><p class="collab-help">填写对方在本站注册的邮箱。添加成功后，把链接发给对方；不会发送邮件。</p>
+        <form data-collab-add class="collab-add-form"><label class="field">邮箱<input name="email" type="email" aria-label="好友登录邮箱" autocomplete="off" maxlength="320" required placeholder="name@example.com" value="${esc(draft.email)}" ${inviteDisabled ? 'disabled' : ''}></label><label class="field">权限<select name="role" aria-label="新增成员权限" ${inviteDisabled ? 'disabled' : ''}><option value="editor" ${draft.role === 'editor' ? 'selected' : ''}>可编辑</option><option value="viewer" ${draft.role === 'viewer' ? 'selected' : ''}>仅查看</option></select></label><button class="button primary" type="submit" ${inviteDisabled ? 'disabled' : ''}>添加成员</button></form>
+        ${members.length >= 8 ? '<p class="collab-help">已达到 8 人上限。如需更换成员，请先移除一位。</p>' : '<p class="collab-help">对方的账号需已获管理员批准，最多 8 人。</p>'}
+        <div class="collab-section-heading collab-members-heading"><h3>已加入的成员 <span>${members.length} / 8</span></h3>${button(loading ? '刷新中…' : '刷新成员', 'refresh-members', '', !!busy || loading)}</div>
+        ${loading && !loaded ? '<p class="collab-loading" role="status">正在读取成员…</p>' : loaded ? `<ul class="collab-member-list">${members.map(memberRow).join('')}</ul>` : ''}</section>` : '<p class="collab-help">只有所有者可以邀请成员和调整权限。</p>'}
+      <section class="collab-section collab-share-link"><div><h3>分享链接</h3><p class="collab-help">仅已添加的成员可以访问。</p></div>${button('复制协作链接', 'copy-link', 'primary-soft', !!busy)}${linkFallback ? `<label class="field collab-link-fallback">请选择并复制下面的链接<input data-collab-link readonly aria-label="协作文件链接" value="${esc(roomLink())}"></label>` : ''}</section>
+      <details class="collab-more" data-collab-recovery ${recoveryExpanded || needsRecovery(current) ? 'open' : ''}><summary>版本与恢复</summary><div class="collab-more-body"><div class="collab-recovery-actions">${button('协作版本历史', 'history', '', !!busy || !onHistory)}${button('协作回收站', 'trash', '', !!busy || !onTrash)}</div><p class="collab-help">私人副本与协作文件独立，备份也会保留尚未同步的修改。</p><div class="collab-recovery-actions">${button('保存为私人副本', 'recover', '', !!busy || !onRecoverCopy)}${button('导出当前副本备份', 'export-recovery', '', !!busy || !onExportRecovery)}${button('重新连接 / 重试同步', 'retry', '', !!busy || !onRetry)}${isOwner() ? button('移入协作回收站', 'delete-room', 'danger', !!busy || !onDelete) : ''}</div></div></details>
+      <div class="collab-form-actions">${button('协作文件列表', 'list', '', !!busy)}${button('返回私人文件', 'leave', '', !!busy || !onLeave)}${button('完成', 'done', 'primary', !!busy)}</div>`;
   }
   function render() {
     if (!owns()) return;
@@ -179,11 +199,12 @@ export function installCollabUI({ getAccount, getRoomState, getDoc, showModal, c
   function show(next = 'auto') {
     stopPanel();
     view = next === 'auto' ? room() ? 'members' : 'create' : ['list', 'create', 'members'].includes(next) ? next : 'list';
-    panelScope = scope(); error = ''; notice = ''; rooms = []; members = []; loaded = false; roleDrafts = new Map(); removeSubject = null; linkFallback = false;
+    panelScope = scope(); error = ''; notice = ''; rooms = []; members = []; loaded = false; roleDrafts = new Map(); removeSubject = null; linkFallback = false; recoveryExpanded = false;
     draft = { name: `${getDoc?.()?.name || '未命名文件'} · 协作`.slice(0, 120), email: '', role: 'editor' };
-    const title = view === 'create' ? '创建协作副本' : view === 'list' ? '协作文件' : '协作详情';
+    const title = view === 'create' ? '邀请协作' : view === 'list' ? '协作文件' : '分享与协作';
     showModal(modalHeader(title, view === 'members' ? esc(room()?.name || '当前协作文件') : '独立副本，与已加入的好友一起绘图。') + '<div class="collab-panel" data-collab-panel></div>', false);
     panel = document.querySelector('[data-collab-panel]');
+    panel.addEventListener('toggle', event => { if (event.target.matches?.('[data-collab-recovery]')) recoveryExpanded = event.target.open; }, true);
     panel.addEventListener('input', event => { if (event.target.name === 'roomName') draft.name = event.target.value; if (event.target.name === 'email') draft.email = event.target.value; });
     panel.addEventListener('change', event => {
       if (!owns() || busy) return;
@@ -199,7 +220,9 @@ export function installCollabUI({ getAccount, getRoomState, getDoc, showModal, c
       event.preventDefault(); if (!owns() || busy || !allowed()) return;
       if (event.target.matches('[data-collab-create]')) {
         const name = draft.name.trim(); if (!name || name.length > 120) { error = '请填写 1 至 120 字的协作副本名称。'; render(); return; }
-        if (typeof onCreate === 'function') void run('create', () => onCreate({ name }), { close: true });
+        // The host opens the created room and its invitation panel. A completed
+        // creation must not close that next step in the user's sharing flow.
+        if (typeof onCreate === 'function') void run('create', () => onCreate({ name }));
       } else if (event.target.matches('[data-collab-add]')) void saveMember(draft.email, draft.role);
     });
     panel.addEventListener('click', event => {
@@ -212,6 +235,7 @@ export function installCollabUI({ getAccount, getRoomState, getDoc, showModal, c
       if (data.collabConfirmRemove) { void removeMember(data.collabConfirmRemove); return; }
       const action = data.collabAction;
       if (['list', 'create', 'members'].includes(action)) { show(action); return; }
+      if (action === 'done') { closeModal(); return; }
       if (action === 'account') { onOpenAccount?.(); return; }
       if (action === 'history') { onHistory?.(); return; }
       if (action === 'trash') { onTrash?.(); return; }
@@ -238,6 +262,9 @@ export function installCollabUI({ getAccount, getRoomState, getDoc, showModal, c
       return;
     }
     const live = panel.querySelector('[data-collab-live]'), current = room();
+    // Expose recovery immediately without replacing an in-progress invitation.
+    const recovery = panel.querySelector('[data-collab-recovery]');
+    if (recovery && needsRecovery(current)) { recovery.open = true; recoveryExpanded = true; }
     if (live && current) { const html = liveMarkup(current); if (liveMarkupCache !== html) { live.innerHTML = html; liveMarkupCache = html; } }
   }
   function reset() { const previous = panel; stopPanel(); rooms = []; members = []; roleDrafts.clear(); draft = { name: '', email: '', role: 'editor' }; barMarkup = ''; liveMarkupCache = ''; if (bar) { bar.hidden = true; bar.innerHTML = ''; } document.body.classList.remove('collab-active'); if (previous?.isConnected && modal?.open && document.querySelector('[data-collab-panel]') === previous) closeModal(); }

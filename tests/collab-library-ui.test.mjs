@@ -61,7 +61,7 @@ test('anonymous users cannot issue history/trash requests, viewers can preview b
   h.setAccount(account);h.setRoom({...room,role:'viewer'});await history(h);
   assert.match(h.html(),/当前仅可查看/);assert.doesNotMatch(h.html(),/data-collab-library-apply/);
   h.click('apply');await settle();assert.equal(h.restores.length,0);
-  await h.ui.show('delete');assert.equal(h.deletes.length,0);assert.match(h.notices.at(-1),/只有房主/);
+  await h.ui.show('delete');assert.equal(h.deletes.length,0);assert.match(h.notices.at(-1),/只有所有者/);
 });
 
 test('a downgrade after preview blocks restore without relying on the previous button state', async t=>{

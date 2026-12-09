@@ -33,7 +33,8 @@ function harness(t, initialAccount, hooks = {}) {
   const entry = { querySelector(selector) { if (!entryParts.has(selector)) entryParts.set(selector, { textContent: '' }); return entryParts.get(selector); }, classList: { toggle() {} }, setAttribute() {}, title: '' };
   const modal = { open: false, addEventListener(type, callback) { modalHandlers.set(type, callback); }, close() { this.open = false; modalHandlers.get('close')?.(); } };
   const original = { document: globalThis.document, window: globalThis.window, fetch: globalThis.fetch };
-  const topLocation = { href: 'https://flowline.test/' };
+  const replacements = [];
+  const topLocation = { href: 'https://flowline.test/', replace(value) { replacements.push(value); this.href = value; } };
   globalThis.window = { location: { href: 'https://flowline.test/' }, top: { location: topLocation } };
   globalThis.document = { querySelector: selector => selector === '#modal' ? modal : selector === '[data-account-panel]' ? panel : null, querySelectorAll: selector => selector === '[data-account-entry]' ? [entry] : [] };
   globalThis.fetch = async (url, options) => {
@@ -61,7 +62,7 @@ function harness(t, initialAccount, hooks = {}) {
     panel.handlers.get('click')(event); return event;
   };
   return {
-    api, options, requests, entryParts, topLocation, modal,
+    api, options, requests, entryParts, topLocation, replacements, modal,
     enqueue: response => responses.push(typeof response === 'function' ? response : () => response),
     html: () => panel?.innerHTML || '',
     show: () => api.show(),
@@ -146,6 +147,63 @@ test('sign out waits for save and a failed save prevents navigation', async t =>
   const h = harness(t, visitor, { onBeforeSignOut: async () => false }); h.show();
   const event = h.navigation('signout'); await settle();
   assert.equal(event.prevented, true); assert.equal(h.topLocation.href, 'https://flowline.test/'); assert.match(h.html(), /操作未完成/);
+});
+
+test('anonymous account entry saves local edits then goes directly to login with its return path', async t => {
+  let resolve;
+  const h = harness(t, { authenticated: false, allowed: false, signInUrl: '/auth?return_to=%2F%3Fcollab%3Dfixture' }, { onBeforeSignOut: () => new Promise(done => { resolve = done; }) });
+  h.show();
+  assert.equal(h.modal.open, false); assert.equal(h.topLocation.href, 'https://flowline.test/');
+  resolve(true); await settle();
+  assert.equal(h.topLocation.href, 'https://flowline.test/auth?return_to=%2F%3Fcollab%3Dfixture');
+  assert.equal(h.requests.length, 0);
+});
+
+test('anonymous login preserves unsaved work when its save hook fails', async t => {
+  let attempts = 0;
+  const h = harness(t, { authenticated: false, allowed: false, signInUrl: '/auth' }, { onBeforeSignOut: async () => { attempts++; return false; } });
+  h.show(); await settle();
+  assert.equal(h.topLocation.href, 'https://flowline.test/'); assert.equal(h.modal.open, true);
+  assert.match(h.html(), /当前修改尚未保存/); assert.match(h.html(), /data-account-navigation="signin"/);
+  const retry = h.navigation('signin'); await settle();
+  assert.equal(retry.prevented, true); assert.equal(attempts, 2); assert.equal(h.topLocation.href, 'https://flowline.test/');
+});
+
+test('an anonymous login callback cannot navigate after a different account takes over', async t => {
+  let resolve;
+  const h = harness(t, { authenticated: false, allowed: false, signInUrl: '/auth' }, { onBeforeSignOut: () => new Promise(done => { resolve = done; }) });
+  h.show(); h.account(visitor); resolve(true); await settle();
+  assert.equal(h.topLocation.href, 'https://flowline.test/'); assert.equal(h.requests.length, 0);
+});
+
+test('local sign out posts only after saving and replaces the page with the normal login route', async t => {
+  let resolve;
+  const h = harness(t, { ...visitor, authProvider: 'local' }, { onBeforeSignOut: () => new Promise(done => { resolve = done; }) });
+  h.show(); h.enqueue(json({ ok: true }));
+  const event = h.navigation('signout');
+  assert.equal(event.prevented, true); assert.equal(h.requests.length, 0);
+  resolve(true); await settle();
+  assert.equal(h.requests.length, 1); assert.equal(h.requests[0].url, '/api/auth/logout');
+  assert.equal(h.requests[0].method, 'POST'); assert.equal(h.requests[0].mode, 'same-origin');
+  assert.deepEqual(h.requests[0].payload, {}); assert.deepEqual(h.replacements, ['/auth?notice=logged-out']);
+});
+
+test('failed or unconfirmed sign out keeps the current account page and allows retry', async t => {
+  const h = harness(t, { ...visitor, authProvider: 'local' }); h.show();
+  h.enqueue(json({ error: { message: '暂时无法退出' } }, 503)); h.navigation('signout'); await settle();
+  assert.match(h.html(), /暂时无法退出/); assert.deepEqual(h.replacements, []);
+  h.enqueue(json({})); h.navigation('signout'); await settle();
+  assert.match(h.html(), /退出未完成/); assert.deepEqual(h.replacements, []);
+  h.enqueue(json({ ok: true })); h.navigation('signout'); await settle();
+  assert.deepEqual(h.replacements, ['/auth?notice=logged-out']);
+});
+
+test('local sign out cannot submit if the account changed while saving', async t => {
+  let resolve;
+  const h = harness(t, { ...visitor, authProvider: 'local' }, { onBeforeSignOut: () => new Promise(done => { resolve = done; }) });
+  h.show(); h.navigation('signout');
+  h.account({ ...visitor, authProvider: 'local', subject: 'other-account' }); resolve(true); await settle();
+  assert.equal(h.requests.length, 0); assert.deepEqual(h.replacements, []);
 });
 
 test('a successful hook may close the account panel without a late redraw', async t => {

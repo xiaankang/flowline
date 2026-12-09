@@ -30,7 +30,7 @@ export function installWorkspaceLibraryUI({ getContext, getDocument, flush, appl
     return data;
   }
   function summaryMarkup(next) {
-    if (mode === 'trash') return `<p>恢复后回到“我的文件”，可继续编辑。不会替换其他文件。</p>`;
+    if (mode === 'trash') return `<p>恢复后会打开这份作品，可继续编辑。不会替换其他作品。</p>`;
     const changes = describeDocumentChanges(baseline, next);
     return `<div class="version-change-summary"><strong>与当前文件比较</strong>${changes.renamed ? `<p>名称：${esc(baseline.name)} → ${esc(next.name)}</p>` : ''}${[['图形',changes.nodes],['连线',changes.edges]].map(([name,c]) => `<p>${name}：新增 ${c.added} · 删除 ${c.removed} · 修改 ${c.changed}</p>`).join('')}<p>应用后仍可编辑，点击工具栏“撤销”可恢复应用前的内容。</p></div>`;
   }

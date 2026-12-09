@@ -18,6 +18,12 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
   const modes = new Set(['login', 'register', 'password', 'logout']);
   let mode = modes.has(params.get('mode')) ? params.get('mode') : 'login';
   let status = null, account = null, busy = false, generation = 0;
+  const loginPath = notice => {
+    const query = new URLSearchParams();
+    if (returnTo !== '/') query.set('return_to', returnTo);
+    if (notice) query.set('notice', notice);
+    return '/auth' + (query.size ? '?' + query : '');
+  };
   const title = {
     setup: ['初次见面', '创建管理员账号', '完成初始化后，就可以邀请好友注册使用。'],
     login: ['欢迎回来', '登录你的空间', '继续整理灵感，接着上次的进度创作。'],
@@ -64,7 +70,7 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
     document.getElementById('password-visibility').setAttribute('aria-label', '显示密码');
     document.getElementById('password-visibility').setAttribute('aria-pressed', 'false');
     showFields(mode === 'setup' ? ['token', 'name', 'email', 'password', 'confirmPassword'] : mode === 'register' ? ['name', 'email', 'password', 'confirmPassword'] : mode === 'password' ? ['currentPassword', 'password', 'confirmPassword'] : mode === 'login' ? ['email', 'password'] : []);
-    el.submit.textContent = { setup: '创建管理员并进入', login: '登录', register: '注册并申请访问', password: '更新密码', logout: '确认退出登录' }[mode];
+    el.submit.textContent = { setup: '创建管理员并进入', login: '登录', register: '创建账号', password: '更新密码', logout: '确认退出登录' }[mode];
     if (mode === 'logout' && account?.authenticated) el.description.textContent = `即将退出 ${account.name || account.email || '当前账号'}。已保存的文件会保留在你的账号中。`;
   }
   async function api(path, body) {
@@ -82,11 +88,12 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
       throw error;
     } finally { clearTimeout(timeout); }
   }
-  function success(heading, description, { login = false } = {}) {
+  function success(heading, description, { login = false, continueLabel = '进入工作台' } = {}) {
     el.title.textContent = heading; el.description.textContent = description;
+    document.title = `${heading} · Flowline 流线`;
     el.form.hidden = true; el.switch.hidden = true; el.actions.hidden = false;
     document.getElementById('setup-help').hidden = true;
-    el.continue.href = returnTo; el.login.hidden = !login;
+    el.continue.href = returnTo; el.continue.textContent = continueLabel; el.login.hidden = !login; el.login.href = loginPath();
     el.title.focus();
     for (const field of Object.values(fields)) field.value = '';
   }
@@ -106,12 +113,18 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
         account = await api('/api/account');
         if (ticket !== generation) return;
         if (!account?.authenticated) {
-          render();
-          success('你尚未登录', '请先登录账号，再进行账号管理。', { login: true });
+          const wasPassword = mode === 'password';
+          mode = 'login'; render();
+          window.history?.replaceState(null, '', loginPath());
+          if (wasPassword) message('notice', '请先登录，再修改密码。');
           return;
         }
       }
       render();
+      if (mode === 'login' && params.get('notice') === 'logged-out') {
+        message('notice', '已退出登录。');
+        window.history?.replaceState(null, '', loginPath());
+      }
     } catch (error) {
       if (ticket !== generation) return;
       el.title.textContent = '暂时无法连接账号服务';
@@ -134,9 +147,9 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
     try {
       const result = await api(`/api/auth/${mode}`, body);
       if (result?.ok !== true) throw new Error('账号服务没有确认操作完成，请刷新后检查登录状态。');
-      if (mode === 'register') success('账号已创建，等待审核', '注册申请已送达管理员。批准后可使用账号存储、协作与 AI；现在也可以先在本浏览器绘图。');
+      if (mode === 'register') success('注册成功，等待管理员批准', '申请已自动提交。批准后即可保存作品到账号、使用 AI 和协作。等待期间可以先试用绘图。', { continueLabel: returnTo.includes('collab=') ? '返回分享的作品' : '先进入工作台' });
       else if (mode === 'password') success('密码已更新', '其他设备的登录已失效，当前设备可以继续使用。');
-      else if (mode === 'logout') success('已退出登录', '已保存的文件仍在你的账号中。你可以继续本地绘图，或重新登录。', { login: true });
+      else if (mode === 'logout') window.location.replace(loginPath('logged-out'));
       else window.location.assign(returnTo);
     } catch (error) { message('error', error.message); el.error.focus?.(); }
     finally { setBusy(false); }

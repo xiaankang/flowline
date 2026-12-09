@@ -134,6 +134,10 @@ body.dashboard-active .document-bar, body.dashboard-active .workspace, body.dash
 .dash-dialog-form h2 { font-size: 18px; font-weight: 600; line-height: 1.5; }
 .dash-dialog-description, .dash-dialog-note { font-size: 13px; color: #7f8aa0; line-height: 1.9; overflow-wrap: anywhere; margin-bottom: 20px; }
 .dash-dialog-note { margin-top: 12px; margin-bottom: 0; }
+.dash-inline-action { display:inline-flex; align-items:center; gap:6px; color:var(--dash-accent, #5658df); font-size:12px; padding:8px 0; margin-top:10px; cursor:pointer; }
+.dash-inline-action svg { width:15px; height:15px; }
+.dash-inline-action:hover:not(:disabled) { text-decoration:underline; }
+.dash-inline-action:disabled { opacity:.5; cursor:wait; }
 .dash-form-field { display: block; color: #77859b; font-size: 12px; }
 .dash-form-field input, .dash-form-field select { display: block; width: 100%; min-height: 40px; margin-top: 8px; padding: 9px 11px; border: 1px solid #dfe5f0; border-radius: 8px; background: #fff; font-size: 14px; color: #43526d; }
 .dash-dialog-form footer { display: flex; align-items: center; justify-content: flex-end; gap: 9px; margin-top: 25px; }

@@ -6,7 +6,7 @@ import { createDiagram, createNode, createEdge } from '../dist/model.js';
 import { graphToDiagram, diagramToGraph, mergeExpansion } from '../dist/ai-graph.js';
 import { validateReview } from '../dist/ai-schema.js';
 import { reconcileReviewDiagram } from '../dist/ai-review.js';
-import { createReviewSession, buildSelectedReviewPrompt, formatAiLimits, retryAfterSeconds, AI_SIGN_IN_PATH } from '../dist/ai-panel.js';
+import { createReviewSession, buildSelectedReviewPrompt, formatAiLimits, retryAfterSeconds, AI_SIGN_IN_PATH, AI_SIGN_IN_DRAFT_KEY, storeAiSignInDraft, consumeAiSignInDraft } from '../dist/ai-panel.js';
 
 function fixture() {
   const source = createDiagram('blank');
@@ -94,13 +94,40 @@ function panelHarness(hooks = {}) {
   };
   const api = context.installAiPanel(options);
   const enqueue = response => responses.push(typeof response === 'function' ? response : () => response);
-  async function show(mode = 'review', status = ready()) { enqueue(status); api.show(mode); await settle(); }
+  async function show(mode = 'review', status = ready(), resume = null) { enqueue(status); api.show(mode, resume); await settle(); }
   async function check() { enqueue(json({ operation: 'review', review, model: 'glm-5.3' })); await api.run(); }
   function choose(index, checked = true) { handlers.get('change')({ target: { dataset: { aiReviewChoice: String(index) }, checked } }); }
   function click(key, value = '') { const button = { dataset: { [key]: value }, disabled: false, isConnected: true }; return handlers.get('click')({ target: { closest: () => button }, stopPropagation() {} }); }
   const html = () => panel.querySelector('[data-ai-result]').innerHTML;
   function advance(ms) { now += ms; for (const [id, timer] of [...timers]) if (timer.at <= now) { timers.delete(id); timer.callback(); } }
-  return { api, source, review, graph, requests, applied, created, previews, options, show, check, choose, click, enqueue, html, advance, panelMarkup: () => panel.innerHTML, input: value => handlers.get('input')({target: {id: 'ai-prompt', value}}), kind: value => handlers.get('change')({target: {dataset: {}, name: 'ai-kind', value}}), setApplyResult: callback => { applyResult = callback; }, element: selector => panel.querySelector(selector), content };
+  return { api, source, review, graph, requests, applied, created, previews, options, show, check, choose, click, enqueue, html, advance, panelMarkup: () => panel.innerHTML, input: value => handlers.get('input')({target: {id: 'ai-prompt', value}}), kind: value => handlers.get('change')({target: {dataset: {}, name: 'ai-kind', value}}), setApplyResult: callback => { applyResult = callback; }, element: selector => panel.querySelector(selector), content, modal };
+}
+
+// Wire the real account-refresh and workspace-replacement callbacks to the real
+// AI panel; a transport failure can happen after the host has started a reset.
+function wireAccountRefresh(h, initialAccount) {
+  const source = fs.readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
+  const context = vm.createContext({
+    account: initialAccount, workspaceMode: 'local', workspaceLocked: false, identityTask: null, identityOptions: null,
+    aiUI: h.api, activeRoom: null, lostRoomRecovery: null, cloudLocalError: null,
+    advancedUI: null, modelSettingsUI: null, workspaceLibraryUI: null, collabLibraryUI: null, outlineUI: null, navigationUI: null, templateUI: null,
+    homeVisible: false, documents: [h.source], doc: h.source, currentId: h.source.id, clipboard: null, histories: new Map(), fileFilters: {}, cloudTemplates: [],
+    clone: value => structuredClone(value), createDiagram,
+    cloud: { reset() {}, getSnapshot: () => null, load: async () => ({ workspace: { documents: [h.source], currentId: h.source.id, templates: [] } }) },
+    collab: { resume() {} }, accountUI: { update() {} },
+    enhancedUI: { finishEdit() {}, closeMenus() {} }, canvas: { cancelAction() {}, setFormatPainter() {}, setDocument() {}, setSelection() {} },
+    document: { createElement: () => ({}) },
+    $: selector => selector === '#modal' ? h.modal : selector === '#modal-content' ? { replaceChildren() { h.content.innerHTML = ''; } } : selector === '#workspace-lock' ? { append() {} } : { innerHTML: '' },
+    resetRoom() {}, resetDashboard() {}, history() {}, setLibrary() {}, updateChrome() {}, renderInspector() {}, renderCloudSaveStatus() {}, updateRecoveryEntry() {},
+    fetchAccount: async () => ({ ...initialAccount, allowed: true, role: 'member' }),
+  });
+  context.setWorkspaceLock = value => { context.workspaceLocked = value; };
+  for (const [from, to] of [['function replaceWorkspace(', 'function readLocalWorkspace('], ['async function refreshAccount(', "window.addEventListener('beforeunload'"]]) {
+    const start = source.indexOf(from), end = source.indexOf(to, start);
+    assert.ok(start >= 0 && end > start, `Missing application boundary: ${from}`);
+    vm.runInContext(source.slice(start, end), context);
+  }
+  return context;
 }
 
 test('anonymous status offers a normal top-level sign-in link without generating requests', async () => {
@@ -247,4 +274,206 @@ test('anonymous accounts never receive model configuration controls', async () =
   assert.equal(h.element('[data-ai-unconfigured]').hidden, true);
   assert.equal(h.element('[data-ai-configure-entry]').hidden, true);
   await h.click('aiConfigure'); assert.equal(opened, 0);
+});
+
+test('pending approval is actionable and never presented as a model connection problem', async () => {
+  let current = { ...localMember, allowed: false, role: 'pending' }, refreshed = 0;
+  const h = panelHarness({ getAccount: () => current, onAccountRefresh: async () => { refreshed++; current = localMember; }, onConfigureModel() {} });
+  await h.show('generate', json({ error: { code: 'membership_required', message: '请先申请使用，等待管理员批准' } }, 403));
+  assert.equal(h.api.read().service.state, 'pending');
+  assert.equal(h.element('[data-ai-service]').textContent, '等待管理员批准');
+  assert.match(h.element('[data-ai-access-description]').textContent, /申请已提交，无需重复申请/);
+  assert.equal(h.element('[data-ai-account-status]').textContent, '查看审核结果');
+  assert.equal(h.element('[data-ai-input-message]').hidden, true);
+  assert.equal(h.element('[data-ai-auth]').hidden, true);
+  assert.equal(h.element('[data-ai-configure-entry]').hidden, true);
+  assert.equal(h.element('[data-ai-submit]').disabled, true);
+  assert.doesNotMatch(h.html(), /重新连接服务|请先申请使用/);
+  h.input('审核通过后继续的学习计划'); h.kind('mind'); h.enqueue(ready());
+  await h.click('aiAccountStatus');
+  assert.equal(refreshed, 1); assert.equal(h.api.read().service.state, 'ready');
+  assert.equal(h.element('[data-ai-submit]').disabled, false);
+  assert.equal(h.requests.filter(request => request.method === 'POST').length, 0);
+  h.enqueue(json({ operation: 'generate', graph: { ...h.graph, kind: 'mind' } })); await h.api.run();
+  assert.equal(h.requests.at(-1).payload.text, '审核通过后继续的学习计划');
+  assert.equal(h.requests.at(-1).payload.kind, 'mind');
+  assert.match(h.html(), /打开并编辑/);
+});
+
+test('server revocation replaces stale local access with a blocked state and no configuration action', async () => {
+  let opened = 0;
+  const h = panelHarness({ getAccount: () => localMember, onConfigureModel: () => { opened++; } });
+  await h.show('generate', json({ error: { code: 'access_blocked', message: '当前账号的使用权限已停用' } }, 403));
+  assert.equal(h.api.read().service.state, 'blocked');
+  assert.match(h.element('[data-ai-access-description]').textContent, /联系站点管理员/);
+  assert.equal(h.element('[data-ai-account-status]').textContent, '刷新访问状态');
+  assert.equal(h.element('[data-ai-auth]').hidden, true);
+  assert.equal(h.element('[data-ai-configure-entry]').hidden, true);
+  assert.equal(h.element('[data-ai-submit]').disabled, true);
+  await h.click('aiConfigure'); assert.equal(opened, 0);
+  assert.doesNotMatch(h.html(), /重新连接服务/);
+});
+
+test('approval refresh resumes a new diagram after the host resets AI for the same account', async () => {
+  let current = { ...localMember, allowed: false, role: 'pending' };
+  const h = panelHarness({ getAccount: () => current, onAccountRefresh: async ({ keepAiPanel }) => {
+    h.api.reset(); current = localMember;
+    assert.equal(keepAiPanel(), true, 'host may preserve only the original open AI dialog during same-user approval');
+    h.api.reset(); // replaceWorkspace resets AI again, but keeps this dialog's DOM shell.
+  } });
+  await h.show('generate', json({ error: { code: 'membership_required' } }, 403)); h.input('当前标签页的计划'); h.kind('mind');
+  h.enqueue(ready()); await h.click('aiAccountStatus'); await settle();
+  assert.match(h.content.innerHTML, /当前标签页的计划/);
+  assert.match(h.content.innerHTML, /name="ai-kind" value="mind" checked/);
+  assert.equal(h.api.read().service.state, 'ready');
+  assert.equal(h.requests.length, 2); assert.ok(h.requests.every(request => request.url === '/api/ai/status'));
+});
+
+test('a late approval refresh cannot reopen a closed dialog, replace another dialog, or copy a prompt to another user', async () => {
+  for (const change of ['closed', 'replaced', 'different-user']) {
+    let current = { ...localMember, allowed: false, role: 'pending' }, finish;
+    const h = panelHarness({ getAccount: () => current, onAccountRefresh: ({ keepAiPanel }) => new Promise(resolve => { finish = () => {
+      h.api.reset(); current = change === 'different-user' ? { ...localMember, subject: 'another-member' } : localMember;
+      if (change !== 'different-user') assert.equal(keepAiPanel(), false, change);
+      resolve();
+    }; }) });
+    await h.show('generate', json({ error: { code: 'membership_required' } }, 403)); h.input('不得泄漏或抢焦点');
+    const refreshing = h.click('aiAccountStatus');
+    if (change === 'closed') h.modal.close();
+    if (change === 'replaced') { h.content.querySelector = () => null; h.content.innerHTML = 'another-dialog'; }
+    finish(); await refreshing; await settle();
+    assert.equal(h.requests.length, 1, change);
+    assert.equal(h.api.read().service.state, 'idle', change);
+    if (change === 'replaced') assert.equal(h.content.innerHTML, 'another-dialog');
+  }
+});
+
+test('an account that has never applied is offered the actual application action', async () => {
+  let opened = 0;
+  const h = panelHarness({ getAccount: () => ({ ...localMember, role: 'visitor', allowed: false }), onOpenAccount: () => { opened++; } });
+  await h.show('generate', json({ error: { code: 'membership_required', message: '请先申请使用' } }, 403));
+  assert.equal(h.api.read().service.state, 'membership_required');
+  assert.equal(h.element('[data-ai-account-status]').textContent, '前往申请');
+  assert.doesNotMatch(h.element('[data-ai-access-description]').textContent, /申请已提交/);
+  await h.click('aiAccountStatus'); assert.equal(opened, 1); assert.equal(h.requests.length, 1);
+});
+
+test('account refresh failure preserves the prompt and does not generate or restart a model request', async () => {
+  const h = panelHarness({ getAccount: () => ({ ...localMember, role: 'pending', allowed: false }), onAccountRefresh: async () => { throw new Error('offline'); } });
+  await h.show('generate', json({ error: { code: 'membership_required' } }, 403)); h.input('暂存的想法');
+  await h.click('aiAccountStatus');
+  assert.match(h.html(), /暂时无法刷新账号状态/);
+  assert.equal(h.api.read().service.state, 'pending');
+  assert.equal(h.element('[data-ai-account-status]').disabled, false);
+  assert.equal(h.requests.length, 1);
+});
+
+test('real host approval load failure keeps the prompt and a later retry restores the same generation task', async () => {
+  let host;
+  const h = panelHarness({ getAccount: () => host.account, onAccountRefresh: options => host.refreshAccount(options) });
+  host = wireAccountRefresh(h, { ...localMember, role: 'pending', allowed: false });
+  const load = host.cloud.load;
+  host.cloud.load = async () => { throw new Error('cloud load offline'); };
+  await h.show('generate', json({ error: { code: 'membership_required' } }, 403));
+  h.input('审核期间保留的想法'); h.kind('mind');
+  await h.click('aiAccountStatus');
+  assert.equal(h.modal.open, true); assert.equal(host.workspaceLocked, true);
+  assert.equal(h.api.read().service.state, 'pending');
+  assert.match(h.html(), /暂时无法刷新账号状态/);
+  assert.equal(h.element('[data-ai-account-status]').disabled, false);
+  assert.equal(h.requests.length, 1, 'failed workspace loading must not start an AI request');
+  host.cloud.load = load; h.enqueue(ready());
+  await h.click('aiAccountStatus'); await settle();
+  assert.equal(host.workspaceLocked, false); assert.equal(host.account.allowed, true);
+  assert.equal(h.api.read().service.state, 'ready');
+  assert.match(h.content.innerHTML, /审核期间保留的想法/);
+  assert.match(h.content.innerHTML, /name="ai-kind" value="mind" checked/);
+  assert.ok(h.requests.every(request => request.url === '/api/ai/status'));
+  h.enqueue(json({ operation: 'generate', graph: { ...h.graph, kind: 'mind' } })); await h.api.run();
+  assert.equal(h.requests.at(-1).payload.text, '审核期间保留的想法');
+  assert.equal(h.requests.at(-1).payload.kind, 'mind');
+});
+
+test('real host account switch still clears AI input immediately even when the new workspace fails to load', async () => {
+  let host;
+  const h = panelHarness({ getAccount: () => host.account, onAccountRefresh: options => host.refreshAccount(options) });
+  host = wireAccountRefresh(h, { ...localMember, role: 'pending', allowed: false });
+  host.fetchAccount = async () => ({ ...localMember, subject: 'another-member' });
+  host.cloud.load = async () => { throw new Error('new account workspace offline'); };
+  await h.show('generate', json({ error: { code: 'membership_required' } }, 403)); h.input('不应交给另一个账号的想法');
+  await h.click('aiAccountStatus');
+  assert.equal(host.workspaceLocked, true);
+  assert.equal(h.api.read().service.state, 'idle'); assert.equal(h.panelMarkup(), '');
+  assert.equal(h.requests.length, 1);
+  host.account = { ...localMember, subject: 'another-member' };
+  await h.show('generate');
+  assert.doesNotMatch(h.content.innerHTML, /不应交给另一个账号的想法/);
+});
+
+test('real model connection errors remain distinct from account permission states', async () => {
+  const h = panelHarness({ getAccount: () => localMember });
+  await h.show('generate', () => { throw new TypeError('Failed to fetch'); });
+  assert.equal(h.api.read().service.state, 'error');
+  assert.equal(h.element('[data-ai-access]').hidden, true);
+  assert.match(h.element('[data-ai-input-message]').textContent, /检查网络/);
+  assert.match(h.html(), /重新连接服务/);
+});
+
+test('sign-in hands off only the new-diagram prompt and never an existing graph or rewrite instructions', async () => {
+  const handed = [];
+  const h = panelHarness({ getAccount: () => ({ authenticated: false }), onSignIn: draft => handed.push(structuredClone(draft)) });
+  const unauthorized = () => json({ error: { code: 'unauthorized', message: '请登录' } }, 401);
+  await h.show('generate', unauthorized()); h.input('我的新想法'); h.kind('mind'); await h.click('aiSignin');
+  assert.deepEqual(handed[0], { mode: 'generate', kind: 'mind', prompt: '我的新想法' });
+  assert.doesNotMatch(JSON.stringify(handed), /用户资料|graph|nodes|snapshot/);
+  await h.show('rewrite', unauthorized()); h.input('现有作品的私密修改要求'); await h.click('aiSignin');
+  assert.equal(handed[1].mode, 'rewrite'); assert.equal(handed[1].prompt, '');
+  assert.equal(h.requests.filter(request => request.method === 'POST').length, 0);
+});
+
+test('sign-in waits for the host save guard once and retains input if navigation fails', async () => {
+  let calls = 0, fail;
+  const h = panelHarness({ getAccount: () => ({ authenticated: false }), onSignIn: () => { calls++; return new Promise((resolve, reject) => { fail = reject; }); } });
+  await h.show('generate', json({ error: { code: 'unauthorized' } }, 401)); h.input('不能丢失的输入');
+  const opening = h.click('aiSignin'); await h.click('aiSignin'); assert.equal(calls, 1);
+  assert.equal(h.element('[data-ai-signin]').disabled, true);
+  fail(new Error('save failed')); await opening;
+  assert.equal(h.element('[data-ai-signin]').disabled, false);
+  assert.match(h.html(), /输入已保留/); assert.equal(h.requests.length, 1);
+});
+
+function draftStorage() {
+  const values = new Map();
+  return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key), values };
+}
+
+test('a sign-in handoff is one-use, expiring, size-bounded and strips all unrelated content', () => {
+  const storage = draftStorage(), draft = { mode: 'generate', kind: 'mind', prompt: '新计划' };
+  assert.equal(storeAiSignInDraft(storage, { ...draft, graph: { private: true }, apiKey: 'never-stored', selection: ['secret'] }, 1000), true);
+  assert.doesNotMatch(storage.getItem(AI_SIGN_IN_DRAFT_KEY), /private|never-stored|selection/);
+  assert.deepEqual(consumeAiSignInDraft(storage, 1001), draft);
+  assert.equal(consumeAiSignInDraft(storage, 1001), null);
+  assert.equal(storeAiSignInDraft(storage, draft, 1000), true);
+  assert.equal(consumeAiSignInDraft(storage, 1000 + 30 * 60 * 1000 + 1), null);
+  assert.equal(storage.getItem(AI_SIGN_IN_DRAFT_KEY), null);
+  for (const bad of [{ ...draft, mode: 'rewrite' }, { ...draft, prompt: 'x'.repeat(6001) }, { ...draft, kind: 'unknown' }]) {
+    storeAiSignInDraft(storage, draft, 1000); assert.equal(storeAiSignInDraft(storage, bad, 1000), false);
+    assert.equal(consumeAiSignInDraft(storage, 1001), null);
+  }
+  storage.setItem(AI_SIGN_IN_DRAFT_KEY, '{invalid'); assert.equal(consumeAiSignInDraft(storage, 1001), null);
+  assert.equal(storage.getItem(AI_SIGN_IN_DRAFT_KEY), null);
+  storeAiSignInDraft(storage, draft, 2000); assert.equal(consumeAiSignInDraft(storage, 1000), null);
+  const denied = { getItem() { throw new Error(); }, setItem() { throw new Error(); }, removeItem() { throw new Error(); } };
+  assert.equal(storeAiSignInDraft(denied, draft), false); assert.equal(consumeAiSignInDraft(denied), null);
+});
+
+test('after sign-in a consumed draft opens editable input without automatic model generation', async () => {
+  const h = panelHarness({ getAccount: () => localMember });
+  const draft = { mode: 'generate', kind: 'mind', prompt: '<script>user input is text</script>\n展开计划' };
+  await h.show('generate', ready(), draft);
+  assert.match(h.content.innerHTML, /&lt;script&gt;user input is text&lt;\/script&gt;/);
+  assert.match(h.content.innerHTML, /name="ai-kind" value="mind" checked/);
+  assert.equal(h.element('[data-ai-submit]').disabled, false);
+  assert.equal(h.requests.length, 1); assert.equal(h.requests[0].url, '/api/ai/status');
+  assert.equal(h.created.length, 0); assert.equal(h.applied.length, 0);
 });

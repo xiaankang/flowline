@@ -18,6 +18,48 @@ const examples = [
 const buttons = { generate: '生成图形预览', expand: '扩展所选主题', rewrite: '生成修改预览', review: '检查当前图' };
 // Local authentication uses the same-origin account page.
 export const AI_SIGN_IN_PATH = '/auth';
+export const AI_SIGN_IN_DRAFT_KEY = 'flowline.ai-sign-in-draft.v1';
+const AI_SIGN_IN_DRAFT_TTL = 30 * 60 * 1000;
+
+// Only a new diagram's explicitly entered prompt may cross the sign-in step.
+// Existing diagrams, selections, previews and rewrite instructions stay private.
+function signInDraft(value) {
+  if (!value || value.mode !== 'generate' || !['flow', 'mind'].includes(value.kind) || typeof value.prompt !== 'string' || value.prompt.length > 6000) return null;
+  return { mode: 'generate', kind: value.kind, prompt: value.prompt };
+}
+export function storeAiSignInDraft(storage, value, now = Date.now()) {
+  try {
+    storage.removeItem(AI_SIGN_IN_DRAFT_KEY);
+    const draft = signInDraft(value);
+    if (!draft || !Number.isFinite(now)) return false;
+    storage.setItem(AI_SIGN_IN_DRAFT_KEY, JSON.stringify({ ...draft, version: 1, createdAt: now }));
+    return true;
+  } catch { return false; }
+}
+export function consumeAiSignInDraft(storage, now = Date.now()) {
+  try {
+    const raw = storage.getItem(AI_SIGN_IN_DRAFT_KEY);
+    storage.removeItem(AI_SIGN_IN_DRAFT_KEY);
+    if (!raw || raw.length > 40000) return null;
+    const value = JSON.parse(raw);
+    if (value.version !== 1 || !Number.isFinite(value.createdAt) || !Number.isFinite(now) || value.createdAt > now || now - value.createdAt > AI_SIGN_IN_DRAFT_TTL) return null;
+    return signInDraft(value);
+  } catch { return null; }
+}
+
+const accessMessages = {
+  pending: ['等待管理员批准', '申请已提交，无需重复申请。管理员批准后即可使用 AI；现在可以继续手动绘图。', '查看审核结果'],
+  blocked: ['AI 使用权限已停用', '如需恢复，请联系站点管理员。已保存的作品不会因此删除。', '刷新访问状态'],
+  membership_required: ['申请使用 AI', '管理员批准后即可使用 AI。请先在账号设置中提交申请。', '前往申请'],
+  account_error: ['暂时无法确认账号', '请检查网络后刷新账号状态。你的输入已保留。', '刷新账号状态'],
+};
+function accountAccess(value) {
+  if (value?.unavailable) return 'account_error';
+  if (value?.loading) return 'checking';
+  if (value?.authenticated === false) return 'unauthorized';
+  if (value?.authenticated && !value.allowed) return value.role === 'blocked' ? 'blocked' : value.role === 'pending' ? 'pending' : 'membership_required';
+  return null;
+}
 
 export function buildSelectedReviewPrompt(review, selected) {
   const issues = review.issues.filter((_, index) => selected.has(index));
@@ -63,7 +105,7 @@ export function retryAfterSeconds(value, now = Date.now()) {
   return Number.isFinite(seconds) ? Math.max(1, Math.min(86400, seconds)) : 30;
 }
 
-export function installAiPanel({ getDoc, getSelection, getAccount, onConfigureModel, onCreate, onApply, showModal, modalHeader, preview, icon, toast }) {
+export function installAiPanel({ getDoc, getSelection, getAccount, onSignIn, onAccountRefresh, onOpenAccount, onConfigureModel, onCreate, onApply, showModal, modalHeader, preview, icon, toast }) {
   const modal = document.querySelector('#modal');
   const content = document.querySelector('#modal-content');
   const drafts = { generate: '', expand: '', rewrite: '', review: '' };
@@ -75,11 +117,12 @@ export function installAiPanel({ getDoc, getSelection, getAccount, onConfigureMo
   let previewScale = 1, fitPreviewMode = true, previewObserver = null;
   let reviewSession = null, reviewView = 'suggestions', reviewBusy = '', compareView = 'after', applying = false;
   let cooldownUntil = 0, cooldownTimer = null;
+  let refreshingAccount = false, signingIn = false;
 
   const sameAccount = () => !getAccount || (getAccount()?.subject || null) === accountSubject;
   const ownsPanel = () => active && sameAccount() && modal.open && panel && content.querySelector('[data-ai-panel]') === panel;
   const accountHeaders = () => accountSubject ? { 'X-Flowline-Workspace-Owner': accountSubject } : {};
-  const canConfigureModel = () => typeof onConfigureModel === 'function' && (!getAccount || !!(getAccount()?.authenticated && getAccount()?.allowed && getAccount()?.authProvider === 'local')) && service.state !== 'unauthorized';
+  const canConfigureModel = () => typeof onConfigureModel === 'function' && (!getAccount || !!(getAccount()?.authenticated && getAccount()?.allowed && getAccount()?.authProvider === 'local')) && service.state !== 'unauthorized' && !accessMessages[service.state];
   const find = selector => panel?.querySelector(selector);
   const waitSeconds = () => Math.max(0, Math.ceil((cooldownUntil - Date.now()) / 1000));
   const waitLabel = () => { const seconds = waitSeconds(); return seconds >= 3600 ? `约 ${Math.ceil(seconds / 3600)} 小时` : seconds >= 60 ? `约 ${Math.ceil(seconds / 60)} 分钟` : `${seconds} 秒`; };
@@ -90,15 +133,18 @@ export function installAiPanel({ getDoc, getSelection, getAccount, onConfigureMo
     if (waitSeconds()) cooldownTimer = setTimeout(tickCooldown, 1000);
   }
   function noteResponseFailure(response, data) {
-    if (response.status === 401 && data.error?.code === 'unauthorized') service = { ...service, state: 'unauthorized', message: '登录并获批好友访问后可使用 AI。' };
+    if (response.status === 401 && data.error?.code === 'unauthorized') service = { ...service, state: 'unauthorized', message: '请先登录后使用 AI 绘图。' };
+    if (data.error?.code === 'membership_required') service = { ...service, state: getAccount?.()?.role === 'pending' ? 'pending' : 'membership_required', message: '' };
+    if (data.error?.code === 'access_blocked') service = { ...service, state: 'blocked', message: '' };
     if (data.error?.code === 'not_configured') service = { ...service, state: 'unconfigured', message: '请先连接自己的模型服务，再使用 AI 绘图。' };
     if (data.error?.code === 'account_changed') service = { ...service, state: 'unauthorized', message: '账号已变化，请重新确认登录状态。' };
     if (response.status === 429) { cooldownUntil = Date.now() + retryAfterSeconds(response.headers.get('Retry-After')) * 1000; tickCooldown(); }
-    return new Error(data.error?.message || `模型请求未成功（${response.status}），请稍后重试。`);
+    return new Error(accessMessages[service.state]?.[1] || data.error?.message || `模型请求未成功（${response.status}），请稍后重试。`);
   }
   function abortRequest() { epoch++; controller?.abort(); controller = null; loading = false; reviewBusy = ''; }
   function cancel() {
     abortRequest(); statusEpoch++; statusController?.abort(); statusController = null;
+    refreshingAccount = false; signingIn = false;
     clearTimeout(cooldownTimer); cooldownTimer = null;
     previewObserver?.disconnect(); previewObserver = null; active = false;
     modal.classList.remove('ai-dialog');
@@ -126,7 +172,8 @@ export function installAiPanel({ getDoc, getSelection, getAccount, onConfigureMo
       ${mode === 'generate' ? `<fieldset class="ai-kind-field"><legend>图形类型</legend><div class="ai-kind-options"><label><input type="radio" name="ai-kind" value="flow" ${kind === 'flow' ? 'checked' : ''}><span>${icon('flow')}流程图</span></label><label><input type="radio" name="ai-kind" value="mind" ${kind === 'mind' ? 'checked' : ''}><span>${icon('branch')}思维导图</span></label></div></fieldset>` : `<div class="ai-source-card">${icon(mode === 'expand' ? 'branch' : 'file')}<div><span>${mode === 'expand' ? '选中主题' : '当前文件'}</span><strong>${esc(mode === 'expand' ? anchor?.label || '尚未选中主题' : document.name)}</strong><small>${document.kind === 'mind' ? '思维导图' : '流程图'} · ${document.nodes.length} 个图形</small></div></div>`}
       ${mode !== 'review' ? `<label class="ai-prompt-label" for="ai-prompt">${mode === 'generate' ? '你的文字或大纲' : mode === 'expand' ? '想补充哪些内容（可选）' : '希望怎样修改'}</label><textarea id="ai-prompt" class="ai-prompt" maxlength="6000" spellcheck="false" placeholder="${mode === 'generate' ? '例如：从客户提交需求到项目交付的流程，包含评审、开发、测试和验收…' : mode === 'expand' ? '例如：增加具体执行步骤，并标明需要准备的材料…' : '例如：补上审批不通过后的处理分支，简化重复步骤…'}">${esc(drafts[mode])}</textarea><div class="ai-input-meta"><span>支持中文描述与多行大纲</span><span data-ai-count>${drafts[mode].length} / 6000</span></div>${mode === 'generate' ? `<div class="ai-examples"><span>试试这些</span>${examples.map(([name], index) => `<button type="button" data-ai-example="${index}">${esc(name)}</button>`).join('')}</div>` : ''}` : `<div class="ai-review-intro"><p>会检查这些方面：</p><ul><li>流程是否有遗漏或无法继续的分支</li><li>判断条件、节点与连线是否清楚</li><li>思维导图的主题层级是否完整</li></ul><p>检查不会直接修改画布，你可以选择是否采纳建议。</p></div>`}
       <div class="ai-input-message" data-ai-input-message role="alert" hidden></div>
-      <div class="ai-auth-notice" data-ai-auth hidden><p>登录后即可生成、扩展和检查图形。</p><a class="ai-primary-button" href="${AI_SIGN_IN_PATH}" target="_top">登录后使用 AI</a></div>
+      <div class="ai-auth-notice" data-ai-auth hidden><p>登录后继续使用 AI${mode === 'generate' && onSignIn ? '，当前输入会保留' : ''}。</p>${onSignIn ? '<button type="button" class="ai-primary-button" data-ai-signin>登录后继续</button>' : `<a class="ai-primary-button" href="${AI_SIGN_IN_PATH}" target="_top">登录后使用 AI</a>`}</div>
+      <div class="ai-auth-notice" data-ai-access hidden><strong data-ai-access-title></strong><p data-ai-access-description></p><button type="button" class="ai-secondary-button" data-ai-account-status></button></div>
       <div class="ai-config-notice" data-ai-unconfigured hidden><strong>先连接你的模型</strong><p>Flowline 不附带大模型服务。配置接口地址、API Key 和模型名称后，就可以开始生成；当前输入会保留。</p><button type="button" class="ai-primary-button" data-ai-configure>配置我的模型</button></div><button type="button" class="ai-model-settings-entry" data-ai-configure-entry data-ai-configure hidden>模型设置</button>
       <p class="ai-limit-note" data-ai-limits hidden></p><p class="ai-cooldown" data-ai-cooldown hidden></p>
       <div class="ai-submit-row"><button type="button" class="ai-primary-button" data-ai-submit>${icon('spark')}<span>${buttons[mode]}</span></button><button type="button" class="ai-secondary-button" data-ai-stop hidden>取消请求</button></div>
@@ -136,21 +183,23 @@ export function installAiPanel({ getDoc, getSelection, getAccount, onConfigureMo
     panel = content.querySelector('[data-ai-panel]');
     updateControls(); renderResult();
   }
-  function show(operation = 'generate') {
+  function show(operation = 'generate', resume = null) {
     configurationEpoch++;
     const nextSubject = getAccount?.()?.subject || null;
     if (getAccount && accountSubject !== nextSubject) { Object.keys(drafts).forEach(key => drafts[key] = ''); kind = 'flow'; }
     accountSubject = nextSubject;
     abortRequest(); statusController?.abort(); statusEpoch++;
     mode = modes.some(item => item[0] === operation) ? operation : 'generate';
+    const resumed = mode === 'generate' ? signInDraft(resume) : null;
+    if (resumed) { drafts.generate = resumed.prompt; kind = resumed.kind; }
     active = true; error = ''; notice = ''; result = null; snapshot = null;
     reviewSession = null; reviewView = 'suggestions'; applying = false;
-    service = { state: 'checking', model: '', message: '' };
+    service = { state: accountAccess(getAccount?.()) || 'checking', model: '', message: '' };
     present(); checkService(); tickCooldown();
   }
   async function checkService() {
     const id = ++statusEpoch; statusController?.abort(); statusController = new AbortController();
-    service = { ...service, state: 'checking', message: '' }; updateControls();
+    service = { ...service, state: accountAccess(getAccount?.()) || 'checking', message: '' }; updateControls();
     try {
       const response = await fetch('/api/ai/status', { signal: statusController.signal, credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store', headers: { Accept: 'application/json', ...accountHeaders() } });
       const data = await response.json();
@@ -161,20 +210,30 @@ export function installAiPanel({ getDoc, getSelection, getAccount, onConfigureMo
         : { state: 'unconfigured', model: '', message: '请先连接自己的模型服务，再使用 AI 绘图。', limits: data.limits };
     } catch (failure) {
       if (id !== statusEpoch || !ownsPanel() || failure.name === 'AbortError') return;
-      if (service.state !== 'unauthorized') service = { ...service, state: 'error', message: failure.message === 'Failed to fetch' ? '暂时无法连接模型服务，请检查网络后重试。' : failure.message || '模型服务暂时不可用。' };
+      if (service.state !== 'unauthorized' && !accessMessages[service.state] && service.state !== 'unconfigured') service = { ...service, state: 'error', message: failure.message === 'Failed to fetch' ? '暂时无法连接模型服务，请检查网络后重试。' : failure.message || '模型服务暂时不可用。' };
     }
     if (ownsPanel()) { updateControls(); if (!result && !loading) renderResult(); }
   }
   function updateControls() {
     if (!ownsPanel()) return;
     const status = find('[data-ai-service]');
-    status.textContent = service.state === 'checking' ? '正在连接服务' : service.state === 'ready' ? service.model || '模型已连接' : service.state === 'unauthorized' ? '登录后使用' : service.state === 'unconfigured' ? '尚未配置模型' : '服务暂不可用';
+    status.textContent = accessMessages[service.state]?.[0] || (service.state === 'checking' ? '正在连接服务' : service.state === 'ready' ? service.model || '模型已连接' : service.state === 'unauthorized' ? '登录后使用' : service.state === 'unconfigured' ? '尚未配置模型' : '服务暂不可用');
     status.dataset.state = service.state;
     const problem = contextProblem();
     const message = find('[data-ai-input-message]');
     const text = problem || (service.state === 'error' ? service.message : '');
     message.textContent = text; message.hidden = !text;
     find('[data-ai-auth]').hidden = service.state !== 'unauthorized';
+    const signInButton = find('[data-ai-signin]');
+    if (signInButton) { signInButton.disabled = signingIn; signInButton.textContent = signingIn ? '正在打开登录…' : '登录后继续'; }
+    const access = accessMessages[service.state];
+    find('[data-ai-access]').hidden = !access;
+    find('[data-ai-access-title]').textContent = access?.[0] || '';
+    find('[data-ai-access-description]').textContent = access?.[1] || '';
+    const accountButton = find('[data-ai-account-status]');
+    accountButton.textContent = refreshingAccount ? '正在刷新…' : access?.[2] || '';
+    accountButton.disabled = refreshingAccount;
+    accountButton.hidden = service.state === 'membership_required' && !onOpenAccount;
     find('[data-ai-unconfigured]').hidden = service.state !== 'unconfigured' || !canConfigureModel();
     find('[data-ai-configure-entry]').hidden = service.state === 'unconfigured' || !canConfigureModel();
     for (const configure of panel.querySelectorAll('[data-ai-configure]')) configure.disabled = applying;
@@ -189,7 +248,7 @@ export function installAiPanel({ getDoc, getSelection, getAccount, onConfigureMo
     const selected = find('[data-ai-review-count]'); if (selected) selected.textContent = `已选择 ${reviewSession?.selected.size || 0} / ${reviewSession?.review.issues.length || 0} 条建议`;
     const rewrite = find('[data-ai-review-preview]');
     if (rewrite) rewrite.disabled = loading || applying || !!waitSeconds() || service.state !== 'ready' || !reviewSession?.selected.size || !reviewSession.matches(getDoc());
-    for (const retry of panel.querySelectorAll('[data-ai-retry]')) retry.disabled = !!waitSeconds() || service.state === 'unauthorized';
+    for (const retry of panel.querySelectorAll('[data-ai-retry]')) retry.disabled = !!waitSeconds() || service.state === 'unauthorized' || !!accessMessages[service.state];
   }
   function renderResult() {
     if (!ownsPanel()) return;
@@ -206,7 +265,7 @@ export function installAiPanel({ getDoc, getSelection, getAccount, onConfigureMo
       output.innerHTML = `<div class="ai-result-empty">${icon(mode === 'review' ? 'shield' : 'flow')}<h3>${notice ? '请求已取消' : mode === 'review' ? '先检查，再决定怎么改' : '先看预览，再放进画布'}</h3><p>${esc(notice || (mode === 'review' ? '检查结果与建议会显示在这里。' : '生成的图形会出现在这里。确认后，每个图形与连线都可以继续编辑。'))}</p>${service.state === 'error' ? '<button type="button" class="ai-secondary-button" data-ai-service-retry>重新连接服务</button>' : ''}</div>`; return;
     }
     const diagram = result.diagram;
-    output.innerHTML = `<div class="ai-result-heading"><div><h3>${esc(diagram.name)}</h3><p>${diagram.kind === 'mind' ? '思维导图' : '流程图'} · ${diagram.nodes.length} 个图形 · ${diagram.edges.length} 条连线</p></div><span class="ai-result-badge">待确认</span></div>${result.summary ? `<p class="ai-result-summary">${esc(result.summary)}</p>` : ''}<p class="ai-draft-changed" data-ai-draft-changed ${result.inputText === drafts[mode] ? 'hidden' : ''}>预览来自上一次提交；修改输入后可再次生成。</p><div class="ai-preview-toolbar"><span>预览可缩放、滚动</span><div><button type="button" class="ai-icon-button" data-ai-zoom="out" aria-label="缩小 AI 预览">${icon('minus')}</button><button type="button" class="ai-zoom-value" data-ai-zoom="fit" aria-label="适应 AI 预览">适应</button><button type="button" class="ai-icon-button" data-ai-zoom="in" aria-label="放大 AI 预览">${icon('plus')}</button></div></div><div class="ai-preview-frame"><div class="ai-preview-stage">${preview(diagram)}</div></div><div class="ai-result-actions"><span class="ai-small-note">${mode === 'generate' ? '创建后可自由修改和导出。' : '保存为新文件会保留当前图。'}</span><div class="ai-action-buttons">${mode !== 'generate' ? '<button type="button" class="ai-secondary-button" data-ai-apply>应用到当前图</button>' : ''}<button type="button" class="ai-primary-button" data-ai-create>${mode === 'generate' ? '创建可编辑图' : '保存为新文件'}</button></div></div><p class="ai-apply-error" data-ai-apply-error role="alert" hidden></p>`;
+    output.innerHTML = `<div class="ai-result-heading"><div><h3>${esc(diagram.name)}</h3><p>${diagram.kind === 'mind' ? '思维导图' : '流程图'} · ${diagram.nodes.length} 个图形 · ${diagram.edges.length} 条连线</p></div><span class="ai-result-badge">待确认</span></div>${result.summary ? `<p class="ai-result-summary">${esc(result.summary)}</p>` : ''}<p class="ai-draft-changed" data-ai-draft-changed ${result.inputText === drafts[mode] ? 'hidden' : ''}>预览来自上一次提交；修改输入后可再次生成。</p><div class="ai-preview-toolbar"><span>预览可缩放、滚动</span><div><button type="button" class="ai-icon-button" data-ai-zoom="out" aria-label="缩小 AI 预览">${icon('minus')}</button><button type="button" class="ai-zoom-value" data-ai-zoom="fit" aria-label="适应 AI 预览">适应</button><button type="button" class="ai-icon-button" data-ai-zoom="in" aria-label="放大 AI 预览">${icon('plus')}</button></div></div><div class="ai-preview-frame"><div class="ai-preview-stage">${preview(diagram)}</div></div><div class="ai-result-actions"><span class="ai-small-note">${mode === 'generate' ? '创建后可自由修改和导出。' : '保存为新文件会保留当前图。'}</span><div class="ai-action-buttons">${mode !== 'generate' ? '<button type="button" class="ai-secondary-button" data-ai-apply>应用到当前图</button>' : ''}<button type="button" class="ai-primary-button" data-ai-create>${mode === 'generate' ? '打开并编辑' : '保存为新文件'}</button></div></div><p class="ai-apply-error" data-ai-apply-error role="alert" hidden></p>`;
     fitPreviewMode = true;
     requestAnimationFrame(() => { if (ownsPanel() && result?.diagram === diagram) zoomPreview('fit'); });
     previewObserver = new ResizeObserver(() => { if (ownsPanel() && fitPreviewMode) zoomPreview('fit'); });
@@ -303,7 +362,7 @@ export function installAiPanel({ getDoc, getSelection, getAccount, onConfigureMo
       }
     } catch (failure) {
       if (id !== epoch || currentPanel !== panel || !ownsPanel() || failure.name === 'AbortError') return;
-      error = failure.message === 'Failed to fetch' ? '网络连接中断，请检查网络后重试。' : failure.message || '模型请求失败，请稍后重试。';
+      error = accessMessages[service.state] ? '' : failure.message === 'Failed to fetch' ? '网络连接中断，请检查网络后重试。' : failure.message || '模型请求失败，请稍后重试。';
     } finally {
       if (id === epoch && currentPanel === panel && ownsPanel()) { loading = false; controller = null; reviewBusy = ''; updateControls(); renderResult(); }
     }
@@ -331,7 +390,33 @@ export function installAiPanel({ getDoc, getSelection, getAccount, onConfigureMo
     const data = button.dataset;
     if (!Object.keys(data).some(key => key.startsWith('ai'))) return;
     event.stopPropagation();
-    if ('aiConfigure' in data) {
+    if ('aiSignin' in data) {
+      if (service.state !== 'unauthorized' || !onSignIn || signingIn) return;
+      const currentPanel = panel;
+      signingIn = true; updateControls();
+      try { await onSignIn({ mode, kind, prompt: mode === 'generate' ? drafts.generate : '' }); }
+      catch { if (ownsPanel() && currentPanel === panel) { error = '暂时无法打开登录，请稍后重试。你的输入已保留。'; renderResult(); } }
+      finally { if (ownsPanel() && currentPanel === panel) { signingIn = false; updateControls(); } }
+    }
+    else if ('aiAccountStatus' in data) {
+      if (refreshingAccount || !accessMessages[service.state]) return;
+      if (service.state === 'membership_required') { onOpenAccount?.(); return; }
+      const currentPanel = panel, refreshSubject = accountSubject;
+      const resume = signInDraft({ mode, kind, prompt: drafts.generate });
+      refreshingAccount = true; updateControls();
+      try {
+        await onAccountRefresh?.({ keepAiPanel: () => !!resume && modal.open && content.querySelector('[data-ai-panel]') === currentPanel });
+        if (ownsPanel() && currentPanel === panel) await checkService();
+        // The host resets AI state when approval changes. Restore only this
+        // explicit new-diagram task, for the same user and the same open dialog.
+        else if (resume && modal.open && content.querySelector('[data-ai-panel]') === currentPanel && getAccount?.()?.subject === refreshSubject && getAccount?.()?.allowed) show('generate', resume);
+      } catch {
+        if (ownsPanel() && currentPanel === panel) { error = '暂时无法刷新账号状态，请稍后重试。你的输入已保留。'; renderResult(); }
+      } finally {
+        if (ownsPanel() && currentPanel === panel) { refreshingAccount = false; updateControls(); }
+      }
+    }
+    else if ('aiConfigure' in data) {
       if (!canConfigureModel()) return;
       cancel(); const ticket = ++configurationEpoch;
       onConfigureModel({ onBack: () => {

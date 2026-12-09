@@ -28,6 +28,17 @@
 .collab-section-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; }
 .collab-section-heading > .collab-help { margin:0; }
 .collab-section-heading > .button { font-size:12px; min-height:32px; padding:6px 10px; flex:0 0 auto; }
+.collab-invite .collab-add-form { margin-top:14px; }
+.collab-members-heading { margin-top:22px; }
+.collab-share-link { display:flex; align-items:center; flex-wrap:wrap; gap:12px; }
+.collab-share-link > div { flex:1; }
+.collab-share-link .collab-help { margin-top:2px; }
+.collab-share-link .collab-link-fallback { flex:0 0 100%; }
+.collab-more { margin-top:20px; border-top:1px solid var(--line,#e9edf4); }
+.collab-more > summary { width:fit-content; cursor:pointer; padding:15px 0 5px; font-size:13px; font-weight:500; color:var(--muted); }
+.collab-more > summary:hover { color:var(--accent); }
+.collab-more > summary:focus-visible { outline:2px solid var(--accent); outline-offset:4px; border-radius:4px; }
+.collab-more-body { padding-bottom:4px; }
 .collab-room-summary { display:flex; align-items:center; gap:10px; margin-bottom:13px; }
 .collab-live-peers { display:flex; gap:12px; align-items:center; }
 .collab-live-peers .collab-peers { flex-wrap:wrap; overflow:visible; }

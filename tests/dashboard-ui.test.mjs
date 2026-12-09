@@ -44,7 +44,7 @@ function harness(hooks = {}) {
     onOpen: async ref => calls.push(['open', ref]), onCreate: async kind => calls.push(['create', kind]),
     onRename: async (ref, name) => { calls.push(['rename', ref, name]); value.documents.find(item => item.id === ref.id).name = name; },
     onCopy: async ref => calls.push(['copy', ref]), onDelete: async ref => calls.push(['delete', ref]), onMove: async (ref, id) => calls.push(['move', ref, id]),
-    onCreateCollection: async name => calls.push(['collection-create', name]), onRenameCollection: async (id, name) => calls.push(['collection-rename', id, name]),
+    onCreateCollection: async name => { calls.push(['collection-create', name]); value.collections.push({ id: 'created-' + value.collections.length, name }); return { collections: [...value.collections], placements: [...value.placements] }; }, onRenameCollection: async (id, name) => calls.push(['collection-rename', id, name]),
     onDeleteCollection: async id => { calls.push(['collection-delete', id]); value.collections = value.collections.filter(entry => entry.id !== id); },
     onRefresh: async () => { calls.push(['refresh']); }, onTrash: async kind => calls.push(['trash', kind]), onAccount: async () => calls.push(['account']), ...hooks,
   };
@@ -57,6 +57,7 @@ function harness(hooks = {}) {
   return { api, root, shell, dialog, calls, click, inputName, html: () => shell.innerHTML, dialogHtml: () => dialog.innerHTML,
     state: () => value, replace: next => { value = next; }, submit: () => dialog.handlers.get('submit')({ preventDefault() {} }),
     close: () => dialog.handlers.get('cancel')({ preventDefault() {} }),
+    dialogAction(selector) { dialog.handlers.get('click')({ target: { closest: value => value === selector ? {} : null } }); },
     search(text, composing = false) { shell.handlers.get('input')({ isComposing: composing, target: { matches: () => true, value: text } }); },
   };
 }
@@ -68,6 +69,8 @@ test('views preserve private/collaborative identity, collection membership and r
   assert.doesNotMatch(h.html(), /data-dash-action="(?:rename|delete|copy)"/);
   assert.match(h.html(), /data-dash-action="move"/);
   h.api.show('collection:book'); assert.match(h.html(), /长篇大纲/); assert.match(h.html(), /合作创作/); assert.doesNotMatch(h.html(), /打开投稿流程/);
+  h.state().rooms[0].role = 'owner'; h.api.show('collab'); assert.match(h.html(), /所有者/); assert.doesNotMatch(h.html(), /房主/);
+  h.api.show('trash'); assert.match(h.html(), /所有者可查看和恢复/); assert.doesNotMatch(h.html(), /房主/);
   h.api.show('mine'); assert.equal(h.api.getView(), 'private');
 });
 
@@ -128,6 +131,90 @@ test('moving a read-only shared work uses classification only, including removin
   const h = harness(); h.api.show('collab'); h.click({ dashAction: 'move', dashKind: 'collab', dashId: 'room' });
   h.dialog.fields.collection.value = ''; h.submit(); await settle();
   assert.deepEqual(h.calls, [['move', { kind: 'collab', id: 'room' }, null], ['refresh']]);
+});
+
+test('moving with no collections creates the collection in context and then moves the same work', async () => {
+  const h = harness(); h.state().collections = []; h.state().placements = []; h.api.show('private');
+  h.click({ dashAction: 'move', dashKind: 'private', dashId: 'one' });
+  assert.match(h.dialogHtml(), /创建并移动/); assert.ok(h.dialog.fields.name); assert.equal(h.dialog.fields.collection, undefined);
+  h.inputName('第一本书'); h.submit(); await settle();
+  assert.deepEqual(h.calls, [['collection-create', '第一本书'], ['move', { kind: 'private', id: 'one' }, 'created-0'], ['refresh']]);
+  assert.equal(h.dialog.open, false);
+});
+
+test('a move dialog can create a collection without abandoning its current work or existing destination', async () => {
+  const h = harness(); h.api.show('collab'); h.click({ dashAction: 'move', dashKind: 'collab', dashId: 'room' });
+  assert.equal(h.dialog.fields.collection.value, 'book');
+  h.dialogAction('[data-dash-move-create]'); h.inputName('朋友的项目');
+  h.dialogAction('[data-dash-move-existing]'); assert.equal(h.dialog.fields.collection.value, 'book');
+  h.dialogAction('[data-dash-move-create]'); assert.equal(h.dialog.fields.name.value, '朋友的项目');
+  h.submit(); await settle();
+  assert.deepEqual(h.calls, [['collection-create', '朋友的项目'], ['move', { kind: 'collab', id: 'room' }, 'created-1'], ['refresh']]);
+});
+
+test('failed inline creation keeps the name for correction and does not move the work', async () => {
+  let attempts = 0;
+  const h = harness({ onCreateCollection: async () => { attempts++; throw new Error('存储空间不足'); } });
+  h.api.show(); h.click({ dashAction: 'move', dashKind: 'private', dashId: 'one' }); h.dialogAction('[data-dash-move-create]');
+  h.inputName('保留这个名字'); h.submit(); await settle();
+  assert.equal(h.dialog.open, true); assert.equal(h.dialog.fields.name.value, '保留这个名字'); assert.match(h.dialogHtml(), /存储空间不足/);
+  assert.deepEqual(h.calls, []); assert.equal(attempts, 1);
+});
+
+test('a move failure after confirmed creation retries the created id without creating a duplicate', async () => {
+  let moves = 0;
+  const h = harness({ onMove: async (ref, id) => { moves++; h.calls.push(['move', ref, id]); if (moves === 1) throw new Error('移动暂时失败'); } });
+  h.api.show(); h.click({ dashAction: 'move', dashKind: 'private', dashId: 'one' }); h.dialogAction('[data-dash-move-create]');
+  h.inputName('新作品集'); h.submit(); await settle();
+  assert.equal(h.dialog.open, true); assert.match(h.dialogHtml(), /不会重复创建/); assert.match(h.dialogHtml(), /移动暂时失败/);
+  assert.equal(h.dialog.fields.name.value, '新作品集');
+  h.submit(); h.submit(); await settle();
+  assert.equal(h.dialog.open, false); assert.equal(h.calls.filter(call => call[0] === 'collection-create').length, 1);
+  assert.deepEqual(h.calls.filter(call => call[0] === 'move').map(call => call[2]), ['created-1', 'created-1']);
+});
+
+test('a confirmed creation with an unusable response cannot be replayed from the same dialog', async () => {
+  let creates = 0;
+  const h = harness({ onCreateCollection: async () => { creates++; return {}; } });
+  h.api.show(); h.click({ dashAction: 'move', dashKind: 'private', dashId: 'one' }); h.dialogAction('[data-dash-move-create]');
+  h.inputName('结果待确认'); h.submit(); await settle(); h.submit(); await settle();
+  assert.equal(creates, 1); assert.match(h.dialogHtml(), /刷新列表后选择作品集/); assert.deepEqual(h.calls, []);
+});
+
+test('closing the move dialog during creation prevents the follow-up move and preserves a replacement dialog', async () => {
+  const created = deferred(), h = harness({ onCreateCollection: () => created.promise });
+  h.api.show(); h.click({ dashAction: 'move', dashKind: 'private', dashId: 'one' }); h.dialogAction('[data-dash-move-create]');
+  h.inputName('稍后创建'); h.submit(); h.close();
+  created.resolve({ collections: [{ id: 'book', name: '我的小说' }, { id: 'new-book', name: '稍后创建' }] }); await settle();
+  assert.equal(h.dialog.open, false); assert.deepEqual(h.calls, [['refresh']]);
+  h.click({ dashAction: 'rename', dashKind: 'private', dashId: 'two' }); assert.match(h.dialogHtml(), /重命名作品/);
+});
+
+test('account or view changes while creating never move a document in the newer context', async () => {
+  for (const change of ['account', 'view']) {
+    const created = deferred(), h = harness({ onCreateCollection: () => created.promise });
+    h.api.show(); h.click({ dashAction: 'move', dashKind: 'private', dashId: 'one' }); h.dialogAction('[data-dash-move-create]');
+    h.inputName('原账号的作品集'); h.submit();
+    if (change === 'account') h.replace({ ...h.state(), scope: 'account-b:cloud', documents: [], rooms: [], collections: [], placements: [] });
+    h.api.show('private');
+    created.resolve({ collections: [{ id: 'new-book', name: '原账号的作品集' }] }); await settle();
+    assert.deepEqual(h.calls, change === 'view' ? [['refresh']] : []); assert.equal(h.dialog.open, false); assert.doesNotMatch(h.html(), /作品已移入新作品集/);
+  }
+});
+
+test('inline collection names obey the same 60-codepoint boundary before any write', async () => {
+  const h = harness(); h.state().collections = []; h.api.show(); h.click({ dashAction: 'move', dashKind: 'private', dashId: 'one' });
+  h.inputName('📕'.repeat(61)); h.submit(); await settle();
+  assert.match(h.dialogHtml(), /作品集名称最多 60 个字/); assert.deepEqual(h.calls, []);
+});
+
+test('anonymous and pending collaboration entry points describe their actual next step', async () => {
+  const h = harness(); h.replace({ ...h.state(), mode: 'local', accountName: '', accountState: { authenticated: false }, rooms: [] }); h.api.show('collab');
+  assert.match(h.html(), /登录 \/ 注册/); assert.doesNotMatch(h.html(), /打开账号与空间/);
+  h.click({ dashAction: 'account' }); await settle(); assert.deepEqual(h.calls, [['account']]);
+  h.replace({ ...h.state(), accountName: '刚注册的作者', accountState: { authenticated: true, role: 'pending' } }); h.api.render();
+  assert.match(h.html(), /查看审核结果/); assert.match(h.html(), /无需重复注册/); assert.doesNotMatch(h.html(), /登录 \/ 注册/);
+  h.api.show('trash'); assert.match(h.html(), /查看审核结果/);
 });
 
 test('an open form cannot submit after reset or identity switch', async () => {

@@ -16,6 +16,7 @@ export function installAccountUI({ getAccount, getMode, showModal, closeModal, m
   let panel = null, generation = 0, busy = '', error = '', notice = '';
   let members = [], membersLoaded = false, membersLoading = false, membersError = '', confirmation = null;
   let draft = { name: '', message: '' }, draftSubject = null, panelSubject = null;
+  const expanded = new Set();
   const controllers = new Set();
   const account = () => getAccount?.() ?? null;
   const cloud = () => getMode?.() === 'cloud';
@@ -33,14 +34,14 @@ export function installAccountUI({ getAccount, getMode, showModal, closeModal, m
 
   function updateEntry() {
     const value = account(), dirty = pending();
-    const label = cloud() ? '云端空间' : '本地工作台';
-    const detail = dirty ? '未保存' : value?.loading ? '正在确认账号' : value === null || value?.unavailable ? '账号暂不可用' : value?.authenticated ? (value.name || '已登录') : '登录 / 申请访问';
+    const label = value?.authenticated ? (value.name || '我的账号') : '登录 / 注册';
+    const detail = dirty ? '未保存' : value?.loading ? '正在确认账号' : value === null || value?.unavailable ? '账号暂不可用' : value?.authenticated ? (value.role === 'pending' ? '等待管理员批准' : cloud() ? '账号设置' : '本浏览器作品') : '保存作品，开启协作';
     document.querySelectorAll('[data-account-entry]').forEach(entry => {
       entry.querySelector('[data-account-mode]').textContent = label;
       entry.querySelector('[data-account-state]').textContent = detail;
       entry.querySelector('[data-account-avatar]').textContent = value?.authenticated ? [...(value.name || '我')][0] : '我';
       entry.classList.toggle('account-unsaved', dirty);
-      entry.setAttribute('aria-label', `${label}，${detail}，打开账号与空间`);
+      entry.setAttribute('aria-label', value?.authenticated ? `${label}，${detail}，打开账号设置` : value?.authenticated === false && !value.unavailable ? '登录或注册' : '查看账号状态');
       entry.title = `${label} · ${detail}`;
     });
   }
@@ -50,30 +51,31 @@ export function installAccountUI({ getAccount, getMode, showModal, closeModal, m
     if (value === null || value?.unavailable) return `<div class="account-notice account-warning" role="status"><strong>暂时无法获取账号状态</strong><p>请检查网络后重试。本地文件仍可继续使用。</p>${onAccountRefresh ? button('重新获取账号', 'refresh', '', !!busy) : ''}</div>`;
     if (!value.authenticated) {
       const signIn = accountLink(value.signInUrl);
-      return `<div class="account-identity"><span class="account-avatar-large" aria-hidden="true">我</span><div><h3>尚未登录</h3><p>登录后可申请私有云空间；本地绘图无需登录。</p></div>${signIn ? `<a class="button primary" href="${esc(signIn)}" target="_top" data-account-navigation="signin">登录账号</a>` : ''}</div>`;
+      return `<div class="account-identity"><span class="account-avatar-large" aria-hidden="true">我</span><div><h3>尚未登录</h3><p>登录后继续管理你的作品。</p></div>${signIn ? `<a class="button primary" href="${esc(signIn)}" target="_top" data-account-navigation="signin">登录账号</a>` : ''}</div>`;
     }
     const signOut = accountLink(value.signOutUrl);
     const local = value.authProvider === 'local';
     const passwordUrl = new URL('/auth?mode=password', window.location.href);
     if (local) { const current = new URL(window.location.href); passwordUrl.searchParams.set('return_to', current.pathname + current.search); }
-    return `<div class="account-identity"><span class="account-avatar-large" aria-hidden="true">${esc([...(value.name || '我')][0])}</span><div><h3>${esc(value.name || '已登录账号')}</h3><span class="account-role account-role-${esc(value.role || 'visitor')}">${ROLE_LABELS[value.role] || '已登录'}</span>${local && value.email ? `<p class="account-help">${esc(value.email)}</p>` : ''}</div>${signOut ? `<a class="account-signout" href="${esc(signOut)}" target="_top" data-account-navigation="signout">退出登录</a>` : ''}</div>${local ? `<div class="account-space-actions"><a class="button" href="${esc(passwordUrl.href)}" target="_top" data-account-navigation="password">修改密码</a></div>` : ''}`;
+    return `<div class="account-identity"><span class="account-avatar-large" aria-hidden="true">${esc([...(value.name || '我')][0])}</span><div><h3>${esc(value.name || '已登录账号')}</h3>${local && value.email ? `<p class="account-help">${esc(value.email)}</p>` : ''}<span class="account-role account-role-${esc(value.role || 'visitor')}">${ROLE_LABELS[value.role] || '已登录'}</span></div></div><div class="account-profile-actions">${local ? `<a class="button" href="${esc(passwordUrl.href)}" target="_top" data-account-navigation="password">修改密码</a>` : ''}${signOut ? `<a class="button account-signout" href="${esc(signOut)}" target="_top" data-account-navigation="signout">退出登录</a>` : ''}</div>`;
   }
 
   function spacesMarkup(value) {
-    const allowed = permitted(value), inCloud = cloud(), saveState = getSaveState?.();
-    return `<section class="account-section" aria-labelledby="account-space-heading"><h3 id="account-space-heading">文件保存在哪里</h3><div class="account-spaces">
-      <div class="account-space ${!inCloud ? 'account-space-current' : ''}"><div class="account-space-title"><strong>本地工作台</strong>${!inCloud ? '<span class="account-current">正在使用</span>' : ''}</div><p>文件保存在当前浏览器。换设备前，请先导出备份。</p>${button(!inCloud ? '当前工作台' : '切换到本地', 'local', 'full', !!busy || !inCloud || !onUseLocal)}</div>
-      <div class="account-space ${inCloud ? 'account-space-current' : ''}"><div class="account-space-title"><strong>私有云空间</strong>${inCloud ? '<span class="account-current">正在使用</span>' : ''}</div><p>登录且获准访问后，文件保存到你的账号。每位用户拥有独立空间。</p>${allowed ? button(inCloud ? '当前空间' : '使用云端空间', 'cloud', 'full primary-soft', !!busy || inCloud || !onUseCloud) : `<span class="account-space-locked">${value?.role === 'blocked' ? '当前账号的云空间访问已停用' : value?.role === 'pending' ? '申请审核通过后可用' : '登录并获准访问后可用'}</span>`}</div>
-      </div><p class="account-help">切换空间不会自动搬移文件。好友访问资格不代表可以查看彼此的文件。</p>
-      ${pending() ? `<div class="account-notice account-warning"><strong>有修改尚未保存</strong><p>${saveState?.backupAvailable ? '本标签页已保留恢复草稿；关闭标签页前仍需保存成功或下载备份。' : '切换空间或退出前会先尝试保存，也可以先导出备份。'}</p>${onRetrySave ? button('重试保存', 'retry-save', 'primary-soft', !!busy) : ''}</div>` : ''}
-      <div class="account-space-actions">${button(`导出${inCloud ? '云端' : '本地'}空间备份`, 'export', '', !!busy || !onExportWorkspace)}${allowed && inCloud ? button('导入本浏览器文件', 'import', 'primary-soft', !!busy || !onImportLocal) : ''}</div>
-      ${allowed && inCloud ? '<p class="account-help">导入前会显示本浏览器的文件数量，由你确认后再添加到云空间。</p>' : ''}</section>`;
+    const allowed = permitted(value), inCloud = cloud();
+    return `<details class="account-section account-details" data-account-section="storage" ${expanded.has('storage') ? 'open' : ''}><summary>文件存储与备份<span>${inCloud ? '保存在账号中' : '保存在此浏览器'}</span></summary><div class="account-details-body"><p class="account-help">${inCloud ? '当前作品仅自己可见，需要协作时再分享。' : '当前作品保存在此浏览器；换设备或清理浏览器前，请先导出备份。'}</p>
+      <div class="account-space-actions">${button('导出全部作品备份', 'export', '', !!busy || !onExportWorkspace)}${allowed ? inCloud ? `${button('导入本浏览器文件', 'import', '', !!busy || !onImportLocal)}${button('查看本浏览器作品', 'local', '', !!busy || !onUseLocal)}` : button('返回账号作品', 'cloud', 'primary-soft', !!busy || !onUseCloud) : ''}</div>
+      ${allowed ? '<p class="account-help">本浏览器与账号中的作品分别保存。切换不会搬移文件，导入前会请你确认。</p>' : ''}</div></details>`;
+  }
+
+  function saveWarning() {
+    if (!pending()) return '';
+    return `<div class="account-notice account-warning"><strong>有修改尚未保存</strong><p>${getSaveState?.()?.backupAvailable ? '本标签页已保留恢复草稿；关闭标签页前仍需保存成功或下载备份。' : '退出前会先尝试保存，也可以先导出备份。'}</p>${onRetrySave ? button('重试保存', 'retry-save', 'primary-soft', !!busy) : ''}${button('下载备份', 'export', '', !!busy || !onExportWorkspace)}</div>`;
   }
 
   function requestMarkup(value) {
     if (!value?.authenticated || !['visitor', 'pending', 'blocked'].includes(value.role)) return '';
     if (value.role === 'blocked') return `<section class="account-section"><div class="account-section-heading"><h3>云空间访问已停用</h3>${onAccountRefresh ? button('刷新访问状态', 'refresh', '', !!busy) : ''}</div><p class="account-help">如需恢复，请联系站点管理员。你仍可使用本地工作台。</p></section>`;
-    return `<section class="account-section"><div class="account-section-heading"><h3>${value.role === 'pending' ? '申请正在等待审核' : '申请使用云空间'}</h3>${value.role === 'pending' && onAccountRefresh ? button('刷新审核状态', 'refresh', '', !!busy) : ''}</div><p class="account-help">填写方便管理员辨认的称呼和说明。审核通过后，你可以使用自己的私有云空间。</p><form data-account-request class="account-request-form"><label class="field">你的称呼<input name="name" aria-label="申请称呼" maxlength="80" autocomplete="name" required value="${esc(draft.name)}" ${busy ? 'disabled' : ''}></label><label class="field">申请说明<span class="account-optional">选填，最多 500 字</span><textarea name="message" aria-label="申请说明" maxlength="500" rows="3" placeholder="例如：我是小林，想用来整理学习笔记。" ${busy ? 'disabled' : ''}>${esc(draft.message)}</textarea></label><div class="account-request-footer"><span class="account-help">管理员可看到你的称呼与申请说明。</span><button class="button primary" type="submit" ${busy ? 'disabled' : ''}>${busy === 'request' ? '正在提交…' : value.role === 'pending' ? '更新申请' : '提交申请'}</button></div></form></section>`;
+    return `<section class="account-section"><div class="account-section-heading"><h3>${value.role === 'pending' ? '申请正在等待审核' : '申请使用账号功能'}</h3>${value.role === 'pending' && onAccountRefresh ? button('查看审核结果', 'refresh', '', !!busy) : ''}</div><p class="account-help">${value.role === 'pending' ? '申请已提交，无需重复申请。管理员批准后即可使用账号存储、AI 和协作。' : '告诉管理员你是谁，批准后即可使用账号存储、AI 和协作。'}</p><details class="account-details account-request-details" data-account-section="request" ${expanded.has('request') || value.role === 'visitor' ? 'open' : ''}><summary>${value.role === 'pending' ? '补充申请说明' : '填写申请'}</summary><form data-account-request class="account-request-form"><label class="field">你的称呼<input name="name" aria-label="申请称呼" maxlength="80" autocomplete="name" required value="${esc(draft.name)}" ${busy ? 'disabled' : ''}></label><label class="field">申请说明<span class="account-optional">选填，最多 500 字</span><textarea name="message" aria-label="申请说明" maxlength="500" rows="3" placeholder="例如：我是小林，想用来整理学习笔记。" ${busy ? 'disabled' : ''}>${esc(draft.message)}</textarea></label><div class="account-request-footer"><span class="account-help">管理员可看到你的称呼与申请说明。</span><button class="button primary" type="submit" ${busy ? 'disabled' : ''}>${busy === 'request' ? '正在提交…' : value.role === 'pending' ? '更新申请' : '提交申请'}</button></div></form></details></section>`;
   }
 
   function memberMarkup(member) {
@@ -86,16 +88,19 @@ export function installAccountUI({ getAccount, getMode, showModal, closeModal, m
 
   function membersMarkup(value) {
     if (!permitted(value) || value.role !== 'owner') return '';
-    return `<section class="account-section account-members"><div class="account-section-heading"><h3>好友访问管理</h3>${button(membersLoading ? '刷新中…' : '刷新列表', 'members', '', !!busy || membersLoading)}</div><p class="account-help">这里只管理云空间访问资格，不会展示好友的文件。${value.authProvider === 'local' ? '注册会自动提交申请。邮箱尚未经邮件验证，请与本人核实身份后批准。' : '对方需先登录并提交申请。'}</p>${membersError ? `<div class="account-notice account-warning" role="alert">${esc(membersError)}</div>` : ''}${membersLoading && !membersLoaded ? '<p class="account-loading" role="status">正在读取申请与访问名单…</p>' : membersLoaded ? ['pending', 'member', 'blocked'].map(status => {
+    return `<details class="account-section account-details account-members" data-account-section="members" ${expanded.has('members') ? 'open' : ''}><summary>成员管理${membersLoaded ? `<span>${members.filter(member => member.status === 'pending').length} 个待审批</span>` : ''}</summary><div class="account-details-body"><div class="account-section-heading"><h3>注册申请与访问权限</h3>${button(membersLoading ? '刷新中…' : '刷新列表', 'members', '', !!busy || membersLoading)}</div><p class="account-help">${value.authProvider === 'local' ? '注册会自动提交申请。邮箱尚未经邮件验证，请与本人核实身份后批准。' : '对方需先登录并提交申请。'}批准后各自管理作品，不会自动共享文件。</p>${membersError ? `<div class="account-notice account-warning" role="alert">${esc(membersError)}</div>` : ''}${membersLoading && !membersLoaded ? '<p class="account-loading" role="status">正在读取申请与访问名单…</p>' : membersLoaded ? ['pending', 'member', 'blocked'].map(status => {
       const rows = members.filter(member => member.status === status && member.subject !== value.subject);
       return `<div class="account-member-group"><h4>${MEMBER_LABELS[status]}<span>${rows.length}</span></h4>${rows.length ? `<ul>${rows.map(memberMarkup).join('')}</ul>` : '<p class="account-empty">暂无记录</p>'}</div>`;
-    }).join('') : ''}</section>`;
+    }).join('') : ''}</div></details>`;
   }
 
   function render() {
     if (!owns()) return;
+    for (const section of panel.querySelectorAll?.('[data-account-section]') || []) {
+      if (section.open) expanded.add(section.dataset.accountSection); else expanded.delete(section.dataset.accountSection);
+    }
     const value = account();
-    panel.innerHTML = `${identityMarkup(value)}${error ? `<div class="account-notice account-warning" role="alert">${esc(error)}</div>` : ''}${notice ? `<div class="account-notice" role="status">${esc(notice)}</div>` : ''}${spacesMarkup(value)}${permitted(value) && value.authProvider === 'local' && onConfigureModel ? `<section class="account-section account-model-settings"><div class="account-section-heading"><h3>AI 模型</h3>${button('我的模型', 'configure-model', 'primary-soft', !!busy)}</div><p class="account-help">连接你自己的模型服务，或使用此实例提供的默认模型。配置仅对当前账号生效。</p></section>` : ''}${requestMarkup(value)}${membersMarkup(value)}<p class="account-progress" role="status" aria-live="polite">${busy ? busy === 'member' ? '正在更新访问资格…' : busy === 'request' ? '正在提交申请…' : '正在处理，请稍候…' : ''}</p>`;
+    panel.innerHTML = `${identityMarkup(value)}${error ? `<div class="account-notice account-warning" role="alert">${esc(error)}</div>` : ''}${notice ? `<div class="account-notice" role="status">${esc(notice)}</div>` : ''}${saveWarning()}${requestMarkup(value)}${permitted(value) && value.authProvider === 'local' && onConfigureModel ? `<section class="account-section account-model-settings"><div class="account-section-heading"><div><h3>AI 模型</h3><p class="account-help">选择自己的模型服务或站点默认模型。</p></div>${button('我的模型', 'configure-model', 'primary-soft', !!busy)}</div></section>` : ''}${spacesMarkup(value)}${membersMarkup(value)}<p class="account-progress" role="status" aria-live="polite">${busy ? busy === 'member' ? '正在更新访问资格…' : busy === 'request' ? '正在提交申请…' : '正在处理，请稍候…' : ''}</p>`;
     panel.setAttribute('aria-busy', String(!!busy));
   }
 
@@ -179,25 +184,60 @@ export function installAccountUI({ getAccount, getMode, showModal, closeModal, m
 
   async function navigate(event, link) {
     if (busy) { event.preventDefault(); return; }
-    const destination = accountLink(link.href), managesIdentity = ['signout', 'password'].includes(link.dataset.accountNavigation);
+    const destination = accountLink(link.href), managesIdentity = ['signin', 'signout', 'password'].includes(link.dataset.accountNavigation);
     if (!destination) { event.preventDefault(); return; }
     if (managesIdentity || pending()) {
       event.preventDefault();
-      const ready = await run('navigation', onBeforeSignOut || (() => !pending()));
+      const subject = account()?.subject, ticket = generation;
+      const ready = await run('navigation', async () => {
+        if (await (onBeforeSignOut?.() ?? !pending()) === false) return false;
+        if (!owns(ticket) || account()?.subject !== subject) return false;
+        if (link.dataset.accountNavigation === 'signout' && account()?.authProvider === 'local') {
+          const result = await api('/api/auth/logout', { method: 'POST', body: {} });
+          if (result?.ok !== true) throw new Error('退出未完成，请重试。');
+        }
+        return true;
+      });
       if (!ready || !owns()) return;
-      try { window.top.location.href = destination; }
+      try {
+        if (link.dataset.accountNavigation === 'signout' && account()?.authProvider === 'local') window.top.location.replace('/auth?notice=logged-out');
+        else window.top.location.href = destination;
+      }
       catch { error = '无法完成页面跳转，请在独立浏览器页面打开本站后重试。'; render(); }
     }
     // Otherwise preserve the trusted link's native top-level navigation.
   }
 
-  function show() {
+  async function signIn(destination) {
+    const ticket = generation, subject = account()?.subject;
+    const current = () => ticket === generation && account()?.subject === subject && account()?.authenticated === false;
+    busy = 'navigation'; updateEntry();
+    try {
+      const ready = await (onBeforeSignOut?.() ?? !pending());
+      if (!current()) return;
+      if (ready === false) throw new Error('当前修改尚未保存，请先重试保存或下载备份。');
+      window.top.location.href = destination;
+    } catch (failure) {
+      if (!current()) return;
+      show({ forcePanel: true }); error = failure.message || '无法打开登录页，请重试。'; render();
+    } finally { if (ticket === generation) { busy = ''; updateEntry(); } }
+  }
+
+  function show({ forcePanel = false } = {}) {
     stop(); error = ''; notice = ''; members = []; membersLoaded = false; membersError = ''; confirmation = null;
     const value = account(), subject = value?.subject || null;
+    const signInUrl = value?.authenticated === false && !value.loading && !value.unavailable ? accountLink(value.signInUrl) : '';
+    if (signInUrl && !forcePanel) { void signIn(signInUrl); return; }
+    expanded.clear();
     panelSubject = subject;
     if (draftSubject !== subject) { draft = { name: value?.name || '', message: '' }; draftSubject = subject; }
-    showModal(modalHeader('账号与空间', '本地工作台与私有云空间，各自保存你的文件。') + '<div class="account-panel" data-account-panel></div>', false);
+    showModal(modalHeader('账号设置', '') + '<div class="account-panel" data-account-panel></div>', false);
     panel = document.querySelector('[data-account-panel]');
+    panel.addEventListener('toggle', event => {
+      const name = event.target.dataset?.accountSection;
+      if (!name || !owns() || !event.target.isConnected) return;
+      if (event.target.open) expanded.add(name); else expanded.delete(name);
+    }, true);
     panel.addEventListener('input', event => { if (event.target.closest('[data-account-request]') && ['name', 'message'].includes(event.target.name)) draft[event.target.name] = event.target.value; });
     panel.addEventListener('submit', submitRequest);
     panel.addEventListener('click', event => {
@@ -232,6 +272,7 @@ export function installAccountUI({ getAccount, getMode, showModal, closeModal, m
       for (const controller of controllers) controller.abort();
       controllers.clear(); busy = ''; error = ''; notice = ''; confirmation = null;
       members = []; membersLoaded = false; membersLoading = false; membersError = '';
+      expanded.clear();
       panelSubject = subject; draftSubject = subject; draft = { name: value?.name || '', message: '' };
     }
     render();

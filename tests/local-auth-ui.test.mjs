@@ -6,7 +6,7 @@ const json = (data, status = 200) => new Response(JSON.stringify(data), { status
 const readyStatus = { provider: 'local', setupRequired: false, registrationOpen: true, authenticated: false };
 
 function harness(search = '', responses = [json(readyStatus)]) {
-  const elements = new Map(), containers = new Map(), requests = [], destinations = [];
+  const elements = new Map(), containers = new Map(), requests = [], destinations = [], replacements = [], history = [];
   function element(id) {
     if (!elements.has(id)) elements.set(id, {
       id, value: '', textContent: '', hidden: false, disabled: false, readOnly: false,
@@ -21,7 +21,7 @@ function harness(search = '', responses = [json(readyStatus)]) {
     title: '', getElementById: element,
     querySelector(selector) { if (!containers.has(selector)) containers.set(selector, { hidden: false }); return containers.get(selector); },
   };
-  const window = { location: { search, origin: 'http://localhost:4173', assign: value => destinations.push(value) } };
+  const window = { location: { search, origin: 'http://localhost:4173', assign: value => destinations.push(value), replace: value => replacements.push(value) }, history: { replaceState: (_state, _title, url) => history.push(url) } };
   const fetch = async (path, options) => {
     requests.push({ path, ...options, payload: options.body === undefined ? undefined : JSON.parse(options.body) });
     assert.ok(responses.length, `Unexpected request ${path}`);
@@ -29,7 +29,7 @@ function harness(search = '', responses = [json(readyStatus)]) {
   };
   const page = installAuthPage({ document, window, fetch });
   return {
-    ...page, requests, destinations, document, el: element, enqueue: response => responses.push(response),
+    ...page, requests, destinations, replacements, history, document, el: element, enqueue: response => responses.push(response),
     set(values) { for (const [key, value] of Object.entries(values)) element(`auth-${key}`).value = value; },
     submit: () => element('auth-form').handlers.get('submit')({ preventDefault() {} }),
     click: id => element(id).handlers.get('click')({ currentTarget: element(id) }),
@@ -64,7 +64,7 @@ test('registration confirms passwords locally and shows pending approval after s
   assert.equal(h.requests[1].path, '/api/auth/register'); assert.equal(h.requests[1].credentials, 'same-origin');
   assert.equal(h.requests[1].redirect, 'error'); assert.equal(h.requests[1].mode, 'same-origin');
   assert.equal(h.el('auth-form').hidden, true); assert.equal(h.el('auth-actions').hidden, false);
-  assert.match(h.el('auth-title').textContent, /等待审核/); assert.deepEqual(h.destinations, []);
+  assert.match(h.el('auth-title').textContent, /等待管理员批准/); assert.deepEqual(h.destinations, []);
   assert.equal(h.el('auth-continue').href, '/?collab=test'); assert.equal(h.el('auth-password').value, '');
 });
 
@@ -94,7 +94,7 @@ test('logout GET only prepares confirmation; explicit submission is a same-origi
   assert.equal(h.el('auth-submit').textContent, '确认退出登录'); assert.match(h.el('auth-description').textContent, /作者/);
   h.enqueue(json({ ok: true })); await h.submit();
   assert.equal(h.requests[2].path, '/api/auth/logout'); assert.equal(h.requests[2].method, 'POST');
-  assert.equal(h.el('auth-title').textContent, '已退出登录'); assert.deepEqual(h.destinations, []);
+  assert.deepEqual(h.replacements, ['/auth?notice=logged-out']); assert.deepEqual(h.destinations, []);
 });
 
 test('password change sends current and new password and clears secrets only after confirmed success', async () => {
@@ -108,10 +108,26 @@ test('password change sends current and new password and clears secrets only aft
   assert.equal(h.el('auth-currentPassword').value, ''); assert.equal(h.el('auth-password').value, '');
 });
 
-test('expired session prevents password or logout submission and offers login', async () => {
+test('expired password session shows a usable login form instead of a dead-end status page', async () => {
   const h = harness('?mode=password', [json(readyStatus), json({ authenticated: false })]); await h.ready;
-  assert.equal(h.el('auth-form').hidden, true); assert.equal(h.el('auth-login').hidden, false);
-  assert.equal(h.el('auth-title').textContent, '你尚未登录'); assert.equal(h.requests.length, 2);
+  assert.equal(h.el('auth-form').hidden, false); assert.equal(h.el('auth-actions').hidden, true);
+  assert.equal(h.el('auth-title').textContent, '登录你的空间'); assert.equal(h.requests.length, 2);
+  assert.match(h.el('auth-notice').textContent, /请先登录/); assert.deepEqual(h.history, ['/auth']);
+  h.set({ email: 'friend@example.test', password: 'fixture password' }); h.enqueue(json({ ok: true })); await h.submit();
+  assert.equal(h.requests.at(-1).path, '/api/auth/login');
+});
+
+test('anonymous logout route returns to login without posting logout or showing a success page', async () => {
+  const h = harness('?mode=logout&return_to=%2F%3Fcollab%3Dfixture', [json(readyStatus), json({ authenticated: false })]); await h.ready;
+  assert.equal(h.el('auth-form').hidden, false); assert.equal(h.el('auth-submit').textContent, '登录');
+  assert.ok(h.requests.every(request => request.method === 'GET'));
+  assert.deepEqual(h.history, ['/auth?return_to=%2F%3Fcollab%3Dfixture']);
+});
+
+test('logout notice accompanies the ordinary login form and is removed from history', async () => {
+  const h = harness('?notice=logged-out'); await h.ready;
+  assert.equal(h.el('auth-form').hidden, false); assert.equal(h.el('auth-actions').hidden, true);
+  assert.equal(h.el('auth-notice').textContent, '已退出登录。'); assert.deepEqual(h.history, ['/auth']);
 });
 
 test('status failure has a deliberate retry and text-only server errors', async () => {
