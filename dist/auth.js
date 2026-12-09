@@ -62,9 +62,18 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
     for (const name of fieldNames) fields[name].readOnly = value;
     el.progress.textContent = progress;
   }
+  function setPasswordVisible(visible) {
+    fields.password.type = visible ? 'text' : 'password';
+    const control = document.getElementById('password-visibility');
+    const label = visible ? '隐藏密码' : '显示密码';
+    control.setAttribute('aria-label', label);
+    control.setAttribute('title', label);
+    control.setAttribute('aria-pressed', String(visible));
+  }
   function render() {
     const [kicker, heading, description] = title[mode];
     el.kicker.textContent = kicker; el.title.textContent = heading; el.description.textContent = description;
+    el.kicker.hidden = ['login', 'register'].includes(mode);
     document.title = `${heading} · Flowline 流线`;
     el.back.hidden = !(account?.authenticated ?? status?.authenticated);
     el.form.hidden = false; el.actions.hidden = true; el.retry.hidden = true;
@@ -77,10 +86,7 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
     fields.password.autocomplete = mode === 'login' ? 'current-password' : 'new-password';
     fields.password.minLength = mode === 'login' ? 1 : 12;
     fields.confirmPassword.minLength = 12;
-    fields.password.type = 'password';
-    document.getElementById('password-visibility').textContent = '显示';
-    document.getElementById('password-visibility').setAttribute('aria-label', '显示密码');
-    document.getElementById('password-visibility').setAttribute('aria-pressed', 'false');
+    setPasswordVisible(false);
     showFields(mode === 'setup' ? ['token', 'name', 'email', 'password', 'confirmPassword'] : mode === 'register' ? ['name', 'email', 'password', 'confirmPassword'] : mode === 'password' ? ['currentPassword', 'password', 'confirmPassword'] : mode === 'login' ? ['email', 'password'] : []);
     el.submit.textContent = { setup: '创建管理员并进入', login: '登录', register: '创建账号', password: '更新密码', logout: '确认退出登录' }[mode];
     if (mode === 'logout' && account?.authenticated) el.description.textContent = `即将退出 ${account.name || account.email || '当前账号'}。已保存的文件会保留在你的账号中。`;
@@ -180,11 +186,7 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
     fields.password.value = ''; fields.confirmPassword.value = '';
     message('error', ''); message('notice', ''); render(); el.title.focus();
   });
-  document.getElementById('password-visibility').addEventListener('click', event => {
-    const visible = fields.password.type === 'password'; fields.password.type = visible ? 'text' : 'password';
-    const control = event.currentTarget; control.textContent = visible ? '隐藏' : '显示';
-    control.setAttribute('aria-label', visible ? '隐藏密码' : '显示密码'); control.setAttribute('aria-pressed', String(visible));
-  });
+  document.getElementById('password-visibility').addEventListener('click', () => setPasswordVisible(fields.password.type === 'password'));
   return { ready: initialize(), retry: initialize };
 }
 

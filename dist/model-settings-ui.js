@@ -74,7 +74,7 @@ export function installModelSettingsUI({ getAccount, showModal, modalHeader, clo
         <div class="model-test-row">${button('测试连接', 'test')}<p>发送一条简短测试消息，可能产生少量费用并计入 AI 使用额度。测试不会保存配置。</p></div>
         ${saved.personal?.hasApiKey ? `<div class="model-remove-row">${button('删除个人配置', 'remove', 'model-danger-link')}${confirmDelete ? `<div class="model-message model-warning"><p>删除已保存的个人地址、模型和密钥？${saved.default?.configured ? '删除后改为使用实例默认模型。' : '删除后 AI 将暂停，直到重新配置。'}绘图文件不受影响。</p><div>${button('取消', 'cancel-remove')}${button('确认删除个人配置', 'confirm-remove', 'danger')}</div></div>` : ''}</div>` : ''}
       </form>`}
-      </div><div class="model-settings-footer"><p>配置仅属于当前账号；切换页面不会提交未保存的内容。</p><div>${button(back ? '返回 AI 绘图' : '返回工作台', 'back')}${saved ? button(back ? '保存并返回 AI 绘图' : '保存配置', 'save', 'primary') : ''}</div></div>`;
+      </div><div class="model-settings-footer"><p>配置仅属于当前账号；切换页面不会提交未保存的内容。</p><div>${button(back ? '返回 AI 绘图' : '关闭', 'back')}${saved ? button(back ? '保存并返回 AI 绘图' : '保存配置', 'save', 'primary') : ''}</div></div>`;
     updateControls();
   }
   async function request(path, method, payload) {

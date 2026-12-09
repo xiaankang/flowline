@@ -99,7 +99,7 @@ export class DiagramCanvas {
   setDocument(doc, { fit = false } = {}) {
     this.suspendInteractions();
     if (this.formatPainter) { this.formatPainter = null; this.callbacks.onFormatPainted?.({ cancelled: true }); }
-    if (this.doc.id !== doc.id) this.collapsedNodes = new Set();
+    if (this.doc.id !== doc.id) { this.collapsedNodes = new Set(); this.fitZoomFloor = .2; }
     this.doc = doc;
     this.pendingConnection = null;
     this.lastClick = null;
@@ -139,9 +139,8 @@ export class DiagramCanvas {
     this.setCollapsed(next, { notify: true });
     const targets = this.doc.nodes.filter(node => nodeSet.has(node.id));
     if (!targets.length) return false;
-    const bounds = diagramBounds(targets, 70), rect = this.svg.getBoundingClientRect();
-    const zoom = Math.max(.2, Math.min(1, rect.width / bounds.width, rect.height / bounds.height));
-    this.viewport = { x: (rect.width - bounds.width * zoom) / 2 - bounds.x * zoom, y: (rect.height - bounds.height * zoom) / 2 - bounds.y * zoom, zoom };
+    this.viewport = this.fittedViewport(diagramBounds(targets, 70));
+    this.fitZoomFloor = Math.min(this.fitZoomFloor ?? .2, this.viewport.zoom);
     this.setSelection(nodes, edges); this.callbacks.onViewport?.(this.getViewport()); return true;
   }
   getSelection() { return { nodes: [...this.selectedNodes], edges: [...this.selectedEdges] }; }
@@ -302,22 +301,45 @@ export class DiagramCanvas {
     const x = clientPoint ? clientPoint.x - rect.left : rect.width / 2;
     const y = clientPoint ? clientPoint.y - rect.top : rect.height / 2;
     const old = this.viewport.zoom;
-    const next = clamp(Number(zoom) || 1, 0.2, 2.5);
+    const next = clamp(Number(zoom) || 1, this.fitZoomFloor ?? .2, 2.5);
     this.viewport.x = x - (x - this.viewport.x) * next / old;
     this.viewport.y = y - (y - this.viewport.y) * next / old;
     this.viewport.zoom = next;
     this.render();
     this.callbacks.onViewport?.(this.getViewport());
   }
+  fitFrame() {
+    const rect = this.svg.getBoundingClientRect();
+    const width = Math.max(1, rect.width), height = Math.max(1, rect.height);
+    // Toolbar clearance is measured in screen pixels. World-space diagram
+    // padding shrinks with zoom and cannot keep a long diagram below controls.
+    const gap = 16, side = Math.min(gap, width / 4);
+    let top = Math.min(gap, height / 4), bottom = height - top;
+    const area = this.container?.closest?.('.canvas-area');
+    for (const [selector, upper] of [['.canvas-top > *', true], ['.canvas-bottom > *', false]]) {
+      for (const control of area?.querySelectorAll(selector) || []) {
+        const box = control.getBoundingClientRect();
+        if (control.hidden || box.width <= 0 || box.height <= 0 || box.left >= rect.left + width || box.left + box.width <= rect.left || box.top >= rect.top + height || box.top + box.height <= rect.top) continue;
+        if (upper) top = Math.max(top, box.top + box.height - rect.top + gap);
+        else bottom = Math.min(bottom, box.top - rect.top - gap);
+      }
+    }
+    top = clamp(top, 0, height - 1); bottom = clamp(bottom, top + 1, height);
+    return { x: side, y: top, width: width - side * 2, height: bottom - top };
+  }
+  fittedViewport(bounds) {
+    const frame = this.fitFrame();
+    // Fit must include the entire diagram even when that requires less than
+    // the manual zoom control's 20% minimum.
+    const zoom = Math.min(frame.width / bounds.width, frame.height / bounds.height, 1);
+    return { x: frame.x + (frame.width - bounds.width * zoom) / 2 - bounds.x * zoom, y: frame.y + (frame.height - bounds.height * zoom) / 2 - bounds.y * zoom, zoom };
+  }
   fit() {
     this.cancelHover(false);
-    const rect = this.svg.getBoundingClientRect();
     const visible = this.getVisibleDocument(), bounds = diagramBounds(visible.nodes, 70);
-    if (!visible.nodes.length) this.viewport = { x: rect.width / 2, y: rect.height / 2, zoom: 1 };
-    else {
-      const zoom = clamp(Math.min(rect.width / bounds.width, rect.height / bounds.height, 1), 0.2, 2.5);
-      this.viewport = { x: (rect.width - bounds.width * zoom) / 2 - bounds.x * zoom, y: (rect.height - bounds.height * zoom) / 2 - bounds.y * zoom, zoom };
-    }
+    if (!visible.nodes.length) { const frame = this.fitFrame(); this.viewport = { x: frame.x + frame.width / 2, y: frame.y + frame.height / 2, zoom: 1 }; }
+    else this.viewport = this.fittedViewport(bounds);
+    this.fitZoomFloor = Math.min(.2, this.viewport.zoom);
     this.render();
     this.callbacks.onViewport?.(this.getViewport());
   }

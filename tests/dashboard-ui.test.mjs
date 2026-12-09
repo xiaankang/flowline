@@ -81,6 +81,51 @@ test('four creation choices invoke the host without opening or creating placehol
   assert.equal(h.state().documents.length, 2);
 });
 
+test('entering collaboration fetches newly invited works without showing a false empty state or duplicate requests', async () => {
+  const pending = deferred(); let reads = 0;
+  const h = harness({ onRefresh: async () => {
+    reads++; await pending.promise;
+    h.state().rooms = [{ id: 'invited', name: '朋友刚邀请的作品', role: 'editor' }];
+    h.api.render();
+  } });
+  h.state().rooms = []; h.api.show('private');
+  h.click({ dashView: 'collab' }); h.click({ dashView: 'collab' });
+  assert.equal(reads, 1); assert.match(h.html(), /正在读取作品/);
+  assert.doesNotMatch(h.html(), /暂时没有协作作品|0 份作品/);
+  pending.resolve(); await settle();
+  assert.match(h.html(), /打开朋友刚邀请的作品/); assert.match(h.html(), /可编辑/);
+  assert.doesNotMatch(h.html(), /正在读取作品|正在更新/);
+  h.api.render(); h.api.show('collab'); await settle(); assert.equal(reads, 1);
+});
+
+test('re-entering collaboration refreshes once while keeping the current search and layout', async () => {
+  let reads = 0;
+  const h = harness({ onRefresh: async () => { reads++; } }); h.api.show('collab');
+  h.search('合作'); h.click({ dashLayout: 'list' });
+  h.click({ dashView: 'collab' }); await settle();
+  assert.equal(reads, 1); assert.match(h.html(), /value="合作"/); assert.match(h.html(), /dash-works is-list/);
+  h.click({ dashView: 'private' }); h.click({ dashView: 'collab' }); await settle();
+  assert.equal(reads, 2); assert.match(h.html(), /打开合作创作/); assert.match(h.html(), /dash-works is-list/);
+});
+
+test('a collaboration refresh failure is actionable and preserves the existing view until retry succeeds', async () => {
+  let reads = 0;
+  const h = harness({ onRefresh: async () => { if (++reads === 1) throw new Error('协作列表连接中断'); } });
+  h.api.show('collab'); h.search('合作'); h.click({ dashView: 'collab' }); await settle();
+  assert.match(h.html(), /协作列表连接中断/); assert.match(h.html(), /重新加载/);
+  assert.match(h.html(), /value="合作"/); assert.match(h.html(), /打开合作创作/);
+  h.click({ dashAction: 'refresh' }); await settle();
+  assert.equal(reads, 2); assert.doesNotMatch(h.html(), /协作列表连接中断|正在更新/);
+});
+
+test('a stale collaboration refresh cannot publish an error or loading state into another account', async () => {
+  const pending = deferred(), h = harness({ onRefresh: () => pending.promise });
+  h.state().rooms = []; h.api.show(); h.click({ dashView: 'collab' });
+  h.replace({ ...h.state(), scope: 'account-b:cloud', documents: [], rooms: [], accountName: '另一账号' }); h.api.render();
+  pending.reject(new Error('旧账号协作错误')); await settle();
+  assert.match(h.html(), /另一账号/); assert.doesNotMatch(h.html(), /旧账号协作错误|正在读取作品|正在更新/);
+});
+
 test('Chinese composition does not replace the search input until composition ends; names remain escaped', () => {
   const h = harness(); h.state().documents[0].name = '<img src=x onerror=alert(1)>中文'; h.api.show('private');
   assert.doesNotMatch(h.html(), /<img src=x/); assert.match(h.html(), /&lt;img/);

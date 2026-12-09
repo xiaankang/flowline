@@ -71,7 +71,9 @@ export function installCollabUI({ getAccount, getRoomState, getDoc, showModal, c
           ? ['登录后一起创作', '登录账号后，即可邀请成员或打开与你共享的作品。', '登录账号']
           : value.role === 'blocked'
             ? ['账号已停用', '请联系站点管理员恢复访问。', '查看账号']
-            : value.role === 'pending'
+            : value.authProvider === 'local'
+              ? ['请刷新账号状态', '注册后即可使用协作。请刷新账号状态后重试。', '查看账号']
+              : value.role === 'pending'
               ? ['等待管理员批准', '你的申请已提交。批准后即可邀请成员和加入协作。', '查看申请状态']
               : ['申请使用协作功能', '向站点管理员申请访问，批准后即可开始协作。', '申请使用'];
     return `<div class="collab-empty"><h3>${heading}</h3><p>${text}</p>${button(action, 'account', 'primary', !onOpenAccount || !!value?.loading)}</div>`;
@@ -96,7 +98,7 @@ export function installCollabUI({ getAccount, getRoomState, getDoc, showModal, c
     return `<div data-collab-live>${liveMarkup(current)}</div>
       ${isOwner() ? `<section class="collab-section collab-invite"><h3>邀请成员</h3><p class="collab-help">填写对方在本站注册的邮箱。添加成功后，把链接发给对方；不会发送邮件。</p>
         <form data-collab-add class="collab-add-form"><label class="field">邮箱<input name="email" type="email" aria-label="好友登录邮箱" autocomplete="off" maxlength="320" required placeholder="name@example.com" value="${esc(draft.email)}" ${inviteDisabled ? 'disabled' : ''}></label><label class="field">权限<select name="role" aria-label="新增成员权限" ${inviteDisabled ? 'disabled' : ''}><option value="editor" ${draft.role === 'editor' ? 'selected' : ''}>可编辑</option><option value="viewer" ${draft.role === 'viewer' ? 'selected' : ''}>仅查看</option></select></label><button class="button primary" type="submit" ${inviteDisabled ? 'disabled' : ''}>添加成员</button></form>
-        ${members.length >= 8 ? '<p class="collab-help">已达到 8 人上限。如需更换成员，请先移除一位。</p>' : '<p class="collab-help">对方的账号需已获管理员批准，最多 8 人。</p>'}
+        ${members.length >= 8 ? '<p class="collab-help">已达到 8 人上限。如需更换成员，请先移除一位。</p>' : '<p class="collab-help">最多 8 人（含你）。添加后，对方可在“与我协作”中找到作品。</p>'}
         <div class="collab-section-heading collab-members-heading"><h3>已加入的成员 <span>${members.length} / 8</span></h3>${button(loading ? '刷新中…' : '刷新成员', 'refresh-members', '', !!busy || loading)}</div>
         ${loading && !loaded ? '<p class="collab-loading" role="status">正在读取成员…</p>' : loaded ? `<ul class="collab-member-list">${members.map(memberRow).join('')}</ul>` : ''}</section>` : '<p class="collab-help">只有所有者可以邀请成员和调整权限。</p>'}
       <section class="collab-section collab-share-link"><div><h3>分享链接</h3><p class="collab-help">仅已添加的成员可以访问。</p></div>${button('复制协作链接', 'copy-link', 'primary-soft', !!busy)}${linkFallback ? `<label class="field collab-link-fallback">请选择并复制下面的链接<input data-collab-link readonly aria-label="协作文件链接" value="${esc(roomLink())}"></label>` : ''}</section>
@@ -172,7 +174,7 @@ export function installCollabUI({ getAccount, getRoomState, getDoc, showModal, c
       members = readMembers(data); loaded = true; removeSubject = null;
       if (subject) roleDrafts.delete(subject); else draft.email = '';
       return true;
-    }, { success: '成员权限已更新。不会发送邮件，可复制链接发给对方。' });
+    }, { success: subject ? '成员权限已更新。' : '成员已添加。对方可从“与我协作”打开，也可以使用你分享的链接。' });
   }
   async function removeMember(subject) {
     const member = members.find(item => item.subject === subject);

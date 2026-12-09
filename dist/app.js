@@ -958,7 +958,7 @@ async function leaveRoom({recover=false,navigate=true,close=true}={}) {
   returnToPrivate({navigate});if(close)closeModal();return true;
 }
 async function openRoom(id) {
-  if(!account?.allowed)throw new Error('请先登录，并等待好友申请获批');
+  if(!account?.allowed)throw new Error('请先登录可用账号，再打开协作作品');
   if(activeRoom?.id===id){enterEditor();closeModal();return true;}
   const subject=account.subject;
   if(!await flushBeforeLeaving())throw new Error('请先保存当前文件');

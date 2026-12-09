@@ -366,6 +366,77 @@ test('viewer mode cancels active edits and prevents drag, resize, port connectio
   c.setReadOnly(false);c.moveSelection(10,0);assert.equal(h.source.x,10);assert.equal(h.events.changes,1);
 });
 
+function fitControls(canvas, rect, top = [], bottom = []) {
+  canvas.svg.getBoundingClientRect = () => rect;
+  canvas.container = { closest: () => ({ querySelectorAll: selector => (selector.includes('canvas-top') ? top : bottom).map(box => ({ hidden: box.hidden, getBoundingClientRect: () => box })) }) };
+}
+function screenNode(canvas, node) {
+  const rect = canvas.svg.getBoundingClientRect(), view = canvas.getViewport();
+  return { left: rect.left + view.x + node.x * view.zoom, top: rect.top + view.y + node.y * view.zoom, right: rect.left + view.x + (node.x + node.w) * view.zoom, bottom: rect.top + view.y + (node.y + node.h) * view.zoom };
+}
+
+test('fit and node focus keep a tall flow between the floating toolbar and bottom controls', t => {
+  const { canvas: c } = harness(t);
+  c.doc.nodes = Array.from({ length: 9 }, (_, index) => createNode('rect', 100, index * 200, { id: `step-${index}`, w: 208, h: 84 }));
+  const before = JSON.stringify(c.doc);
+  fitControls(c, { left: 204, top: 124, width: 764, height: 726 }, [{ left: 320, top: 138, width: 532, height: 46 }], [{ left: 785, top: 794, width: 165, height: 39 }]);
+  const check = () => {
+    for (const node of c.doc.nodes) {
+      const screen = screenNode(c, node);
+      assert.ok(screen.top >= 184 + 16, 'node must clear the toolbar in screen pixels');
+      assert.ok(screen.bottom <= 794 - 16, 'node must clear the bottom controls');
+      assert.ok(screen.left >= 204 + 16 && screen.right <= 968 - 16);
+    }
+  };
+  c.fit(); check();
+  assert.equal(c.focusElements({ nodes: c.doc.nodes.map(node => node.id) }), true); check();
+  assert.equal(JSON.stringify(c.doc), before);
+});
+
+test('fit respects a narrow canvas and taller controls without cropping a wide diagram', t => {
+  const { canvas: c } = harness(t);
+  c.doc.nodes = [-1400, 0, 1600].map((x, index) => createNode('rect', x, index * 40, { id: `step-${index}` }));
+  fitControls(c, { left: 10, top: 20, width: 390, height: 500 }, [{ left: 20, top: 32, width: 370, height: 80 }], [{ left: 210, top: 460, width: 175, height: 40 }]);
+  c.fit();
+  for (const node of c.doc.nodes) {
+    const screen = screenNode(c, node);
+    assert.ok(screen.left >= 26 && screen.right <= 384);
+    assert.ok(screen.top >= 128 && screen.bottom <= 444);
+  }
+});
+
+test('hidden or out-of-canvas controls do not displace fitted content', t => {
+  const { canvas: c } = harness(t), rect = { left: 100, top: 100, width: 1000, height: 800 };
+  fitControls(c, rect); c.fit(); const plain = c.getViewport();
+  fitControls(c, rect, [{ left: 100, top: 100, width: 600, height: 120, hidden: true }, { left: 1200, top: 110, width: 300, height: 80 }], [{ left: 100, top: 400, width: 0, height: 80 }]);
+  c.fit(); assert.deepEqual(c.getViewport(), plain);
+});
+
+test('a diagram fitted below 20 percent stays fully visible and manual zoom does not jump in when zooming out', t => {
+  const { canvas: c } = harness(t);
+  c.doc.nodes = [createNode('rect', 0, 0), createNode('rect', 0, 9000)];
+  fitControls(c, { left: 0, top: 0, width: 1000, height: 800 }, [{ left: 200, top: 14, width: 600, height: 46 }], [{ left: 800, top: 744, width: 180, height: 39 }]);
+  c.fit(); const fitted = c.viewport.zoom;
+  assert.ok(fitted < .2);
+  assert.ok(screenNode(c, c.doc.nodes[0]).top >= 76);
+  assert.ok(screenNode(c, c.doc.nodes[1]).bottom <= 728);
+  c.setZoom(fitted * .9); assert.equal(c.viewport.zoom, fitted);
+  c.setZoom(fitted * 1.2); assert.ok(c.viewport.zoom > fitted);
+  c.setZoom(fitted * 1.1); assert.equal(c.viewport.zoom, fitted * 1.1);
+});
+
+test('focusing a node preserves the whole-diagram zoom range until a different document is opened', t => {
+  const { canvas: c } = harness(t);
+  c.doc.nodes = [createNode('rect', 0, 0, { id: 'first' }), createNode('rect', 0, 9000, { id: 'last' })];
+  c.fit(); const fitted = c.viewport.zoom;
+  assert.ok(fitted < .2);
+  assert.equal(c.focusElements({ nodes: ['first'] }), true);
+  assert.ok(c.viewport.zoom > .2);
+  c.setZoom(fitted); assert.equal(c.viewport.zoom, fitted, 'search focus must allow zooming back out to the complete diagram');
+  c.setDocument(createDiagram('blank'));
+  c.setZoom(fitted); assert.equal(c.viewport.zoom, .2, 'a new document must not inherit the previous document zoom floor');
+});
+
 test('folding removes hidden descendants from rendering, fit and selection without changing document or undo', t => {
   const h = harness(t), c = h.canvas;
   c.doc.kind = 'mind'; c.doc.edges.push(createEdge('source', 'target'));

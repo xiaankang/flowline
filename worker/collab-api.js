@@ -369,7 +369,7 @@ async function membersRequest(request, env, user, id, targetSubject, now) {
   const [[room], existing] = await query(env, [roomQuery(id, user, 'owner'), membersQuery(id)]);
   if (!room) throw denied();
   if (request.method === 'GET') return reply({ members: existing });
-  const recipientUnavailable = () => fail(400, 'recipient_unavailable', '无法邀请此账号，请确认对方已获准使用并填写完整登录邮箱');
+  const recipientUnavailable = () => fail(400, 'recipient_unavailable', '无法添加此账号，请确认对方已注册、账号可用，并填写完整登录邮箱');
   let recipient, role, target;
   if (request.method === 'PUT') {
     const body = await bodyJson(request, 2048); keys(body, ['email', 'role']);

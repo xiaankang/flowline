@@ -98,6 +98,26 @@ test('duplicate submissions are suppressed while a login is pending', async () =
   resolve(json({ ok: true })); await pending; assert.deepEqual(h.destinations, ['/']);
 });
 
+test('password visibility preserves the value and accessible state, and resets when switching auth mode', async () => {
+  const h = harness(); await h.ready;
+  h.set({ password: 'fixture password 123' });
+  const password = h.el('auth-password'), toggle = h.el('password-visibility');
+  assert.equal(password.type, 'password');
+  assert.equal(toggle.attributes.get('aria-label'), '显示密码');
+  assert.equal(toggle.attributes.get('aria-pressed'), 'false');
+  await h.click('password-visibility');
+  assert.equal(password.type, 'text'); assert.equal(password.value, 'fixture password 123');
+  assert.equal(toggle.attributes.get('aria-label'), '隐藏密码');
+  assert.equal(toggle.attributes.get('aria-pressed'), 'true');
+  await h.click('password-visibility');
+  assert.equal(password.type, 'password'); assert.equal(password.value, 'fixture password 123');
+  await h.click('password-visibility'); await h.click('switch-button');
+  assert.equal(password.type, 'password'); assert.equal(password.value, '');
+  assert.equal(toggle.attributes.get('aria-label'), '显示密码');
+  assert.equal(toggle.attributes.get('aria-pressed'), 'false');
+  assert.equal(h.requests.length, 1); assert.deepEqual(h.destinations, []);
+});
+
 test('logout GET only prepares confirmation; explicit submission is a same-origin POST', async () => {
   const h = harness('?mode=logout', [json({ ...readyStatus, authenticated: true }), json({ authenticated: true, name: '作者' })]); await h.ready;
   assert.equal(h.requests.length, 2); assert.ok(h.requests.every(request => request.method === 'GET'));

@@ -113,7 +113,7 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
     if (view === 'collab' && value.mode === 'local') { const account = accountPresentation(value); return `<div class="dash-empty">${icon('people')}<h3>${escapeHtml(account.title)}</h3><p>${escapeHtml(account.description)}</p>${actionButton('account', account.action, null, 'dash-primary')}</div>`; }
     if (query || type !== 'all') return `<div class="dash-empty">${icon('search')}<h3>没有找到匹配的作品</h3><p>试试其他关键词，或清除筛选。</p>${actionButton('clear-filters', '清除筛选', null, 'dash-secondary')}</div>`;
     const isCollection = view.startsWith('collection:');
-    return `<div class="dash-empty">${icon(isCollection ? 'collection' : 'works')}<h3>${isCollection ? '作品集还是空的' : view === 'collab' ? '暂时没有协作作品' : '从第一张图开始'}</h3><p>${isCollection ? '在作品的“更多操作”中，选择移动到这个作品集。' : view === 'collab' ? '打开朋友分享的链接，加入后就能在这里找到。' : '画一个流程，或把脑海中的想法展开。'}</p>${isCollection ? actionButton('show-mine', '查看我的作品', null, 'dash-secondary') : view === 'collab' ? '' : `<button type="button" class="dash-primary" data-dash-create="flow">${icon('plus')}新建流程图</button>`}</div>`;
+    return `<div class="dash-empty">${icon(isCollection ? 'collection' : 'works')}<h3>${isCollection ? '作品集还是空的' : view === 'collab' ? '暂时没有协作作品' : '从第一张图开始'}</h3><p>${isCollection ? '在作品的“更多操作”中，选择移动到这个作品集。' : view === 'collab' ? '朋友将你添加为协作成员后，作品就会出现在这里。' : '画一个流程，或把脑海中的想法展开。'}</p>${isCollection ? actionButton('show-mine', '查看我的作品', null, 'dash-secondary') : view === 'collab' ? '' : `<button type="button" class="dash-primary" data-dash-create="flow">${icon('plus')}新建流程图</button>`}</div>`;
   }
   function render() {
     if (!visible) return;
@@ -122,6 +122,7 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
       if (initialized) { generation++; busy = null; failure = ''; notice = ''; view = 'recent'; query = ''; type = 'all'; limit = 48; composing = false; closeDialog(false); }
       scope = value.scope; initialized = true; previewCache.clear();
     }
+    value.loading = !!(value.loading || busy?.loading);
     let collection = value.collections.find(entry => view === `collection:${entry.id}`);
     if (view.startsWith('collection:') && !collection) { view = 'private'; notice = '作品集已不存在，作品仍保留在我的作品中。'; }
     const all = items(value), placed = collection ? new Set(value.placements.filter(place => place.collectionId === collection.id).map(place => `${place.kind}:${place.documentId}`)) : null;
@@ -139,9 +140,9 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
     else if (focusKey && !dialog.open) focus(focusKey);
   }
 
-  async function perform(callback, args = [], { refresh = false, success = '', context = null } = {}) {
+  async function perform(callback, args = [], { refresh = false, loading = false, success = '', context = null } = {}) {
     if (busy || typeof callback !== 'function' || !visible || state().scope !== scope) return false;
-    const ticket = capture(), operation = {}; busy = operation; failure = ''; notice = '';
+    const ticket = capture(), operation = { loading }; busy = operation; failure = ''; notice = '';
     let applied = false;
     if (context) { context.pending = true; renderDialog(); } render();
     try {
@@ -238,7 +239,14 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
     if (summary) { shell.querySelectorAll('details[open]').forEach(element => { if (element !== summary.parentElement) element.open = false; }); return; }
     const button = event.target.closest('button'); if (!button) { closeMenus(); return; } if (button.disabled) return;
     const data = button.dataset;
-    if (data.dashView) { show(data.dashView); return; }
+    if (data.dashView) {
+      show(data.dashView);
+      // Refresh on deliberate entry, including a second click on this view.
+      // Host-driven show/render calls already refresh their data and must not
+      // start another request while processing the response.
+      if (view === 'collab' && state().mode === 'cloud') perform(onRefresh, [], { loading: true });
+      return;
+    }
     if (data.dashLayout) { layout = data.dashLayout; render(); focus('layout:' + layout); return; }
     if (data.dashCreate) { closeMenus(); perform(onCreate, [data.dashCreate]); return; }
     const action = data.dashAction;
@@ -247,7 +255,7 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
     const item = findItem(data.dashKind, data.dashId);
     if (action === 'open' && item) perform(onOpen, [reference(item)]);
     if (action === 'copy' && item?.kind === 'private') perform(onCopy, [reference(item)], { refresh: true, success: '副本已创建。' });
-    if (action === 'refresh') perform(onRefresh);
+    if (action === 'refresh') perform(onRefresh, [], { loading: true });
     if (action === 'account') perform(onAccount);
     if (action === 'trash-private' || action === 'trash-collab') perform(onTrash, [action === 'trash-private' ? 'private' : 'collab']);
     if (action === 'show-mine') show('private');
