@@ -492,6 +492,35 @@ test('connector point and label drags are single undo transactions and Escape ca
   c.pointerDown(h.click({target:hit('data-edge-label','edge'),clientX:280,clientY:180}));c.pointerMove(h.move({buttons:1,clientX:300,clientY:230}));c.pointerUp(h.click({clientX:300,clientY:230}));assert.equal(c.doc.edges[0].labelOffsetX,20);assert.equal(c.doc.edges[0].labelOffsetY,50);assert.equal(h.events.changes,1);
 });
 
+test('stationary edge-label clicks edit text even when selection reveals a midpoint handle beneath it', t => {
+  const h = harness(t), c = h.canvas;
+  for (const secondTarget of ['data-edge-label', 'data-edge-segment', 'data-edge-point']) {
+    h.events.edits.length = 0;
+    c.doc.edges = [createEdge('source', 'target', { id: 'edge', label: '流转', sourceSide: 'right', targetSide: 'left' })];
+    const hit = attribute => ({ closest: selector => selector === '[data-edge-id]' ? { getAttribute: () => 'edge' } : selector === '[data-edge-label]' && attribute === 'data-edge-label' ? {} : null, hasAttribute: key => key === attribute, getAttribute: key => key === attribute ? attribute === 'data-edge-label' ? 'edge' : '0' : null });
+    const click = (attribute, timeStamp) => { const event = h.click({ target: hit(attribute), clientX: 280, clientY: 132, timeStamp }); c.pointerDown(event); c.pointerUp(event); };
+    click('data-edge-label', 1000); click(secondTarget, 1200);
+    assert.deepEqual(h.events.edits, [{ type: 'edge', id: 'edge' }], secondTarget);
+    assert.equal(h.events.changes, 0); assert.equal(c.doc.edges[0].label, '流转');
+  }
+});
+
+test('dragging a label or midpoint never opens the text editor or carries a double-click sequence', t => {
+  const h = harness(t), c = h.canvas;
+  for (const attribute of ['data-edge-label', 'data-edge-segment']) {
+    h.events.changes = 0;
+    c.doc.edges = [createEdge('source', 'target', { id: 'edge', label: '流转', sourceSide: 'right', targetSide: 'left' })];
+    const hit = { closest: selector => selector === '[data-edge-id]' ? { getAttribute: () => 'edge' } : selector === '[data-edge-label]' && attribute === 'data-edge-label' ? {} : null, hasAttribute: key => key === attribute, getAttribute: key => key === attribute ? attribute === 'data-edge-label' ? 'edge' : '0' : null };
+    c.lastClick = { type: 'edge', id: 'edge', x: 280, y: 132, time: 900 };
+    c.pointerDown(h.click({ target: hit, clientX: 280, clientY: 132, timeStamp: 1000 }));
+    c.pointerMove(h.move({ buttons: 1, clientX: 300, clientY: 160 }));
+    c.pointerUp(h.click({ clientX: 300, clientY: 160, timeStamp: 1100 }));
+    assert.deepEqual(h.events.edits, []); assert.equal(h.events.changes, 1); assert.equal(c.lastClick, null);
+    if (attribute === 'data-edge-label') { assert.equal(c.doc.edges[0].labelOffsetX, 20); assert.equal(c.doc.edges[0].labelOffsetY, 28); }
+    else assert.ok(c.doc.edges[0].waypoints.length);
+  }
+});
+
 test('a dashed preset connection exits to selection and the next node click cannot create another edge', t => {
   const h=harness(t),c=h.canvas,tools=[],statuses=[];c.callbacks.onToolChange=tool=>tools.push(tool);c.callbacks.onStatus=status=>statuses.push(status);
   c.setConnectionDefaults({route:'straight',style:'dashed',endArrow:'open'});c.setTool('connect');

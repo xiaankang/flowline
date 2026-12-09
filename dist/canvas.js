@@ -143,6 +143,7 @@ export class DiagramCanvas {
     this.fitZoomFloor = Math.min(this.fitZoomFloor ?? .2, this.viewport.zoom);
     this.setSelection(nodes, edges); this.callbacks.onViewport?.(this.getViewport()); return true;
   }
+  setEditingLabel(value = null) { this.editingLabel = value; this.render(); }
   getSelection() { return { nodes: [...this.selectedNodes], edges: [...this.selectedEdges] }; }
   setSelection(nodeIds = [], edgeIds = []) {
     this.cancelHover(false);
@@ -413,7 +414,7 @@ export class DiagramCanvas {
       // Endpoint controls must sit above node ports, otherwise dragging an
       // existing endpoint starts a new connection instead of reconnecting it.
       edgeControls.push(handles);
-      return `<g class="canvas-edge" data-edge-id="${esc(edge.id)}" tabindex="0" role="button" aria-label="连线${label ? '：' + esc(label) : ''}"><path d="${esc(geometry.d)}" fill="none" stroke="transparent" stroke-width="${Math.max(lineWidth + 10, 14 / zoom)}" pointer-events="stroke"/><path data-edge-line="true" d="${esc(geometry.d)}" fill="none" stroke="${esc(color)}" stroke-width="${lineWidth}" stroke-linejoin="round" stroke-linecap="round" ${dashArray ? `stroke-dasharray="${esc(dashArray)}"` : ''} ${markerAttributes} pointer-events="none"/>${labelMarkup}</g>`;
+      return `<g class="canvas-edge${this.editingLabel?.type === 'edge' && this.editingLabel.id === edge.id ? ' is-editing' : ''}" data-edge-id="${esc(edge.id)}" tabindex="0" role="button" aria-label="连线${label ? '：' + esc(label) : ''}"><path d="${esc(geometry.d)}" fill="none" stroke="transparent" stroke-width="${Math.max(lineWidth + 10, 14 / zoom)}" pointer-events="stroke"/><path data-edge-line="true" d="${esc(geometry.d)}" fill="none" stroke="${esc(color)}" stroke-width="${lineWidth}" stroke-linejoin="round" stroke-linecap="round" ${dashArray ? `stroke-dasharray="${esc(dashArray)}"` : ''} ${markerAttributes} pointer-events="none"/>${labelMarkup}</g>`;
     }).join('');
     const containers = [], containerControls = [];
     const nodes = view.nodes.map((node) => {
@@ -427,7 +428,7 @@ export class DiagramCanvas {
       }).join('');
       const resize = selected && this.selectedNodes.size === 1 ? `<rect data-resize="${esc(node.id)}" x="${node.w - 4 / zoom}" y="${node.h - 4 / zoom}" width="${8 / zoom}" height="${8 / zoom}" rx="${1 / zoom}" fill="white" stroke="#6366f1" stroke-width="${1.3 / zoom}" style="cursor:nwse-resize"/>` : '';
       const attributes = `data-node-id="${esc(node.id)}" transform="translate(${node.x},${node.y})"`;
-      const opening = `<g class="canvas-node${selected ? ' is-selected' : ''}" ${attributes} tabindex="0" role="button" aria-label="${esc(node.label || '未命名图形')}" aria-pressed="${selected}" style="cursor:${this.tool === 'connect' || this.formatPainter ? 'crosshair' : 'move'}">`;
+      const opening = `<g class="canvas-node${selected ? ' is-selected' : ''}${this.editingLabel?.type === 'node' && this.editingLabel.id === node.id ? ' is-editing' : ''}" ${attributes} tabindex="0" role="button" aria-label="${esc(node.label || '未命名图形')}" aria-pressed="${selected}" style="cursor:${this.tool === 'connect' || this.formatPainter ? 'crosshair' : 'move'}">`;
       const markup = nodeMarkup(node, { selected, highlighted: connecting || this.hover?.candidate?.nodeId === node.id, zoom, interactive: true });
       const branchCount = view.index.descendants.get(node.id) || 0, folded = view.folded.has(node.id);
       const foldControl = view.index.valid && branchCount ? `<g data-fold-node="${esc(node.id)}" class="canvas-fold" role="button" tabindex="0" aria-label="${folded ? '展开' : '折叠'} ${esc(node.label || '未命名主题')} 的分支（${branchCount} 个主题）" aria-expanded="${!folded}" transform="translate(${node.w + 19 / zoom},${node.h / 2}) scale(${1 / zoom})" style="cursor:pointer"><rect x="-12" y="-12" width="${folded ? 44 : 24}" height="24" rx="12" fill="white" stroke="#a99de6" stroke-width="1.3"/><path d="M-4 0h8${folded ? ' M0-4v8' : ''}" fill="none" stroke="#6553c5" stroke-width="1.6" pointer-events="none"/>${folded ? `<text x="18" y="4" text-anchor="middle" font-size="10" fill="#6553c5" font-family="system-ui,sans-serif" pointer-events="none">${branchCount > 99 ? '99+' : branchCount}</text>` : ''}</g>` : '';
@@ -536,7 +537,10 @@ export class DiagramCanvas {
       if (!event.shiftKey) this.setSelection();
       this.action = { type: 'marquee', start: point, initialNodes, originalSelection, moved: false };
     }
-    if (!['drag', 'edge-click'].includes(this.action.type)) this.lastClick = null;
+    // Selecting a labelled edge can reveal a midpoint handle beneath the
+    // second click. Treat both stationary targets as the same editable edge;
+    // a completed drag still clears the click sequence in pointerUp.
+    if (!['drag', 'edge-click', 'edge-label', 'edge-waypoint'].includes(this.action.type)) this.lastClick = null;
     this.action.pointerId = event.pointerId;
     try { this.svg.setPointerCapture(event.pointerId); } catch { /* Pointer already released. */ }
     this.render();
@@ -650,7 +654,7 @@ export class DiagramCanvas {
     }
     else if (action.type === 'marquee') this.callbacks.onSelection?.(this.getSelection());
     this.render();
-    if (!action.moved && !action.shiftClick && !event.shiftKey && ['drag', 'edge-click','edge-label'].includes(action.type)) this.completeClick({ type: action.type === 'drag' ? 'node' : 'edge', id: action.clickedId||action.edgeId }, event);
+    if (!action.moved && !action.shiftClick && !event.shiftKey && ['drag', 'edge-click', 'edge-label', 'edge-waypoint'].includes(action.type)) this.completeClick({ type: action.type === 'drag' ? 'node' : 'edge', id: action.clickedId||action.edgeId }, event);
     else this.lastClick = null;
   }
 

@@ -25,7 +25,7 @@ export const TEMPLATES = [
 ];
 const SIDES = ['top', 'right', 'bottom', 'left'];
 const DEFAULTS = { w: 168, h: 64, fill: '#ffffff', stroke: '#cbd0df', textColor: '#30364c', fontSize: 15, bold: false };
-const SHAPE_LABELS = { rect: '处理步骤', round: '开始 / 结束', diamond: '判断条件', ellipse: '主题', database: '数据', note: '写下你的想法', text: '添加文字' };
+const SHAPE_LABELS = { rect: '处理步骤', round: '开始 / 结束', diamond: '判断条件', ellipse: '主题', database: '数据', note: '写下你的想法', text: '添加文字', actor: '' };
 export const uid = () => globalThis.crypto?.randomUUID?.() || `id-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 export const clone = obj => JSON.parse(JSON.stringify(obj));
 const xml = value => String(value).replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' }[c]));
@@ -34,7 +34,7 @@ const num = value => Math.round(value * 100) / 100;
 export function createNode(shape = 'rect', x = 0, y = 0, overrides = {}) {
   shape = SHAPES.includes(shape) ? shape : 'rect';
   const metadata = SHAPE_CATALOG.find(item => item.id === shape);
-  return { id: uid(), shape, x, y, ...DEFAULTS, ...metadata.preset, label: SHAPE_LABELS[shape] || metadata.label, ...overrides };
+  return { id: uid(), shape, x, y, ...DEFAULTS, ...metadata.preset, label: SHAPE_LABELS[shape] ?? metadata.label, ...overrides };
 }
 
 export function createEdge(source, target, overrides = {}) {
@@ -344,6 +344,41 @@ function wrapText(text, width, fontSize, height) {
   return result;
 }
 
+// Shared by SVG rendering and the in-place editor so text stays in its shape.
+export function nodeTextLayout(node) {
+  const { w, h, shape } = node;
+  let x = w / 2, y = h / 2, width = w - 28, height = h - 18;
+  if (['diamond', 'triangle', 'extract', 'merge', 'pentagon'].includes(shape)) { width = w * .52; height = h * .45; }
+  if (['triangle', 'extract'].includes(shape)) y = h * .66;
+  if (shape === 'merge') y = h * .34;
+  if (shape === 'diamond') { width = w * .6; height = h * .62; }
+  if (['parallelogram', 'hexagon', 'trapezoid'].includes(shape)) width = w * .64;
+  if (shape === 'manual-input') { y = h * .58; height = h * .65; }
+  if (shape.startsWith('arrow-')) { width = w * .53; height = h * .46; x = w * (shape === 'arrow-right' ? .34 : .66); }
+  if (shape === 'callout') { y = h * .4; height = h * .65; }
+  if (shape === 'ellipse' || shape === 'circle') {
+    const rx = shape === 'circle' ? Math.min(w, h) / 2 : w / 2, ry = shape === 'circle' ? rx : h / 2;
+    width = rx * 1.48; height = ry * 1.4;
+  }
+  if (shape === 'database') { const cap = Math.min(13, h * .2); height = h - cap * 2.6; y += cap / 2; }
+  if (shape === 'document' || shape === 'multidocument') {
+    if (shape === 'multidocument') x = (w - Math.min(18, w / 5)) / 2;
+    height = h * .64; y = h * .43;
+  }
+  if (shape === 'predefined') width = w * .7;
+  if (shape === 'delay') { width = w * .66; x = w * .42; }
+  if (shape === 'display') width = w * .6;
+  if (shape === 'stored-data') { width = w * .64; x = w * .45; }
+  if (shape === 'cloud') { width = w * .62; height = h * .44; }
+  if (shape === 'actor') { width = w; height = h * .22; y = h * .9; }
+  if (isContainerShape(shape)) {
+    const vertical = shape === 'swimlane-v', header = vertical ? Math.min(48, w / 3) : Math.min(40, h / 3);
+    width = vertical ? h - 24 : w - 24; height = header - 8;
+    x = vertical ? header / 2 : w / 2; y = vertical ? h / 2 : header / 2;
+  }
+  return { x, y, width: Math.max(1, width), height: Math.max(1, height), rotation: shape === 'swimlane-v' ? -90 : 0 };
+}
+
 export function nodeMarkup(node, { selected = false, highlighted = false, zoom = 1, interactive = false } = {}) {
   const { w, h, shape, fill, fontSize, textColor, label, bold } = node;
   const active = selected || highlighted, container = isContainerShape(shape);
@@ -354,26 +389,16 @@ export function nodeMarkup(node, { selected = false, highlighted = false, zoom =
   const p = (x, y) => `${num(x * w)} ${num(y * h)}`;
   const path = d => `<path d="${d}" ${attrs}/>`;
   const polygon = polygonPoints(shape, w, h);
-  let outline = '', textX = w / 2, textY = h / 2;
-  let width = w - 28, height = h - 18;
+  let outline = '';
+  const { x: textX, y: textY, width, height } = nodeTextLayout(node);
   if (polygon) {
     outline = path(polygon.map((point, i) => `${i ? 'L' : 'M'} ${num(point.x)} ${num(point.y)}`).join(' ') + ' Z');
-    if (['diamond', 'triangle', 'extract', 'merge', 'pentagon'].includes(shape)) { width = w * .52; height = h * .45; }
-    if (['triangle', 'extract'].includes(shape)) textY = h * .66;
-    if (shape === 'merge') textY = h * .34;
-    if (shape === 'diamond') { width = w * .6; height = h * .62; }
-    if (['parallelogram', 'hexagon', 'trapezoid'].includes(shape)) width = w * .64;
-    if (shape === 'manual-input') { textY = h * .58; height = h * .65; }
-    if (shape.startsWith('arrow-')) { width = w * .53; height = h * .46; textX = w * (shape === 'arrow-right' ? .34 : .66); }
-    if (shape === 'callout') { textY = h * .4; height = h * .65; }
   } else if (shape === 'ellipse' || shape === 'circle') {
     const rx = shape === 'circle' ? Math.min(w, h) / 2 : w / 2, ry = shape === 'circle' ? rx : h / 2;
     outline = shape === 'circle' ? `<circle cx="${w / 2}" cy="${h / 2}" r="${rx}" ${attrs}/>` : `<ellipse cx="${w / 2}" cy="${h / 2}" rx="${rx}" ry="${ry}" ${attrs}/>`;
-    width = rx * 1.48; height = ry * 1.4;
   } else if (shape === 'database') {
     const cap = Math.min(13, h * .2);
     outline = path(`M 0 ${cap} C 0 ${-cap / 3} ${w} ${-cap / 3} ${w} ${cap} L ${w} ${h - cap} C ${w} ${h + cap / 3} 0 ${h + cap / 3} 0 ${h - cap} Z`) + `<path d="M 0 ${cap} C 0 ${cap * 2.3} ${w} ${cap * 2.3} ${w} ${cap}" ${detail}/>`;
-    height = h - cap * 2.6; textY += cap / 2;
   } else if (shape === 'note') {
     const fold = Math.min(20, w / 4, h / 4);
     outline = path(`M 0 0 H ${w - fold} L ${w} ${fold} V ${h} H 0 Z`) + `<path d="M ${w - fold} 0 V ${fold} H ${w}" ${detail}/>`;
@@ -383,29 +408,25 @@ export function nodeMarkup(node, { selected = false, highlighted = false, zoom =
     else {
       const dx = Math.min(18, w / 5), dy = Math.min(16, h / 5);
       outline = path(sheet(dx, 0, w - dx, h - dy)) + path(sheet(dx / 2, dy / 2, w - dx, h - dy)) + path(sheet(0, dy, w - dx, h - dy));
-      textX = (w - dx) / 2;
     }
-    height = h * .64; textY = h * .43;
   } else if (shape === 'predefined') {
-    outline = `<rect width="${w}" height="${h}" ${attrs}/><path d="M ${w * .12} 0 V ${h} M ${w * .88} 0 V ${h}" ${detail}/>`; width = w * .7;
+    outline = `<rect width="${w}" height="${h}" ${attrs}/><path d="M ${w * .12} 0 V ${h} M ${w * .88} 0 V ${h}" ${detail}/>`;
   } else if (shape === 'delay') {
-    outline = path(`M 0 0 H ${w / 2} A ${w / 2} ${h / 2} 0 0 1 ${w / 2} ${h} H 0 Z`); width = w * .66; textX = w * .42;
+    outline = path(`M 0 0 H ${w / 2} A ${w / 2} ${h / 2} 0 0 1 ${w / 2} ${h} H 0 Z`);
   } else if (shape === 'display') {
-    outline = path(`M ${p(0, .5)} L ${p(.18, 0)} H ${w * .72} A ${w * .28} ${h / 2} 0 0 1 ${w * .72} ${h} H ${w * .18} Z`); width = w * .6;
+    outline = path(`M ${p(0, .5)} L ${p(.18, 0)} H ${w * .72} A ${w * .28} ${h / 2} 0 0 1 ${w * .72} ${h} H ${w * .18} Z`);
   } else if (shape === 'stored-data') {
-    outline = path(`M ${p(.14, 0)} H ${w} C ${p(.813333333, .2)} ${p(.813333333, .8)} ${p(1, 1)} H ${w * .14} C ${p(-.046666667, 1)} ${p(-.046666667, 0)} ${p(.14, 0)} Z`); width = w * .64; textX = w * .45;
+    outline = path(`M ${p(.14, 0)} H ${w} C ${p(.813333333, .2)} ${p(.813333333, .8)} ${p(1, 1)} H ${w * .14} C ${p(-.046666667, 1)} ${p(-.046666667, 0)} ${p(.14, 0)} Z`);
   } else if (shape === 'cloud') {
-    outline = path(`M ${p(0, .5)} C ${p(0, .32)} ${p(.14, .29)} ${p(.2, .32)} C ${p(.16, .14)} ${p(.34, .02)} ${p(.42, .12)} C ${p(.43, .04)} ${p(.46, 0)} ${p(.5, 0)} C ${p(.65, 0)} ${p(.72, .08)} ${p(.74, .2)} C ${p(.9, .12)} ${p(1, .3)} ${p(.92, .4)} C ${p(.97, .4)} ${p(1, .44)} ${p(1, .5)} C ${p(1, .7)} ${p(.86, .78)} ${p(.78, .72)} C ${p(.75, .94)} ${p(.6, 1)} ${p(.5, 1)} C ${p(.32, 1)} ${p(.24, .9)} ${p(.24, .8)} C ${p(.1, .86)} ${p(0, .72)} ${p(0, .5)} Z`); width = w * .62; height = h * .44;
+    outline = path(`M ${p(0, .5)} C ${p(0, .32)} ${p(.14, .29)} ${p(.2, .32)} C ${p(.16, .14)} ${p(.34, .02)} ${p(.42, .12)} C ${p(.43, .04)} ${p(.46, 0)} ${p(.5, 0)} C ${p(.65, 0)} ${p(.72, .08)} ${p(.74, .2)} C ${p(.9, .12)} ${p(1, .3)} ${p(.92, .4)} C ${p(.97, .4)} ${p(1, .44)} ${p(1, .5)} C ${p(1, .7)} ${p(.86, .78)} ${p(.78, .72)} C ${p(.75, .94)} ${p(.6, 1)} ${p(.5, 1)} C ${p(.32, 1)} ${p(.24, .9)} ${p(.24, .8)} C ${p(.1, .86)} ${p(0, .72)} ${p(0, .5)} Z`);
   } else if (shape === 'actor') {
     outline = `<ellipse cx="${w / 2}" cy="${h * .15}" rx="${w * .16}" ry="${h * .13}" ${attrs}/><path data-shape-outline="true" d="M ${p(.5, .28)} V ${h * .58} M ${p(.18, .42)} H ${w * .82} M ${p(.24, .76)} L ${p(.5, .58)} L ${p(.76, .76)}" fill="none" stroke="${xml(stroke)}"${activeStroke} stroke-linecap="round"/>`;
-    width = w; height = h * .22; textY = h * .9;
+    if (interactive) outline += `<rect data-actor-label-hit="true" x="0" y="${h * .79}" width="${w}" height="${h * .22}" fill="transparent" pointer-events="all"/>`;
   } else if (container) {
     const header = shape === 'swimlane-v' ? Math.min(48, w / 3) : Math.min(40, h / 3);
     const vertical = shape === 'swimlane-v';
     outline = `<rect data-container-body="true" width="${w}" height="${h}" rx="${shape === 'container' ? 8 : 0}" ${attrs}/><path d="${vertical ? `M ${header} 0 V ${h}` : `M 0 ${header} H ${w}`}" ${detail}/>`;
     if (interactive) outline += `<rect data-container-hit="border" width="${w}" height="${h}" fill="none" stroke="transparent" stroke-width="10" pointer-events="stroke" vector-effect="non-scaling-stroke"/><rect data-container-hit="title" width="${vertical ? header : w}" height="${vertical ? h : header}" fill="transparent" pointer-events="all"/>`;
-    width = vertical ? h - 24 : w - 24; height = header - 8;
-    textX = vertical ? header / 2 : w / 2; textY = vertical ? h / 2 : header / 2;
   } else if (shape === 'text') outline = `<rect data-shape-outline="true" width="${w}" height="${h}" fill="transparent" stroke="${active ? xml(stroke) : 'none'}"${active ? activeStroke : ''}/>`;
   else outline = `<rect width="${w}" height="${h}" rx="${shape === 'round' ? Math.min(h / 2, 26) : 8}" ${attrs}/>`;
   const lines = wrapText(label, Math.max(1, width), fontSize, Math.max(1, height));

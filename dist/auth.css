@@ -46,7 +46,7 @@ h2 { font-size: 27px; line-height: 1.4; letter-spacing: -.6px; margin: 0 0 10px;
 .auth-switch button:hover { text-decoration: underline; }
 .auth-notice { font-size: 12px; line-height: 1.8; padding: 11px 13px; margin-bottom: 20px; background: #eef7f3; border: 1px solid #d5eae0; border-radius: 8px; color: #3c7b67; overflow-wrap: anywhere; }
 .auth-notice.error { color: #a55445; background: #fff5f0; border-color: #f0dcd2; }
-.auth-toast { position: fixed; z-index: 100; left: 50%; bottom: max(28px, env(safe-area-inset-bottom)); transform: translateX(-50%); width: max-content; max-width: calc(100% - 40px); padding: 10px 16px; border-radius: 10px; background: #25324b; color: #fff; box-shadow: 0 6px 24px #25324b24; font-size: 13px; line-height: 1.6; text-align: center; pointer-events: none; }
+.auth-toast { position: fixed; z-index: 100; left: 50%; top: max(20px, env(safe-area-inset-top)); transform: translateX(-50%); width: max-content; max-width: calc(100% - 40px); padding: 12px 20px; border-radius: 8px; background: #35435e; color: #fff; box-shadow: 0 5px 25px #25324b20; font-size: 14px; line-height: 1.6; text-align: center; pointer-events: none; }
 .setup-help { margin-bottom: 22px; border-left: 2px solid #c5c7f4; padding: 1px 0 1px 12px; font-size: 12px; color: #6f7b92; line-height: 1.7; }
 .setup-help strong { color: #4e5b76; font-weight: 600; }
 .setup-help p { margin: 5px 0 8px; }

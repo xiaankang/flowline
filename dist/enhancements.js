@@ -1,5 +1,5 @@
 import { descendants, movableSelection, translatedEdges } from './graph-structure.js';
-import {createNode, createEdge, nodeMarkup, edgeGeometry} from './model.js';
+import {createNode, createEdge, nodeMarkup, nodeTextLayout, edgeGeometry} from './model.js';
 import {alignNodes, connectedNodePlacement, oppositeSide} from './interactions.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
@@ -124,12 +124,13 @@ export function installEnhancements({canvas, getDoc, commit, toast, actions, cop
     const element=document.createElement('div');element.id='inline-editor';element.className='inline-editor';
     element.innerHTML=`<textarea aria-label="编辑文字" maxlength="${type==='node'?2000:200}" spellcheck="false"></textarea><div class="inline-editor-hint"><span>Enter 保存 · Shift + Enter 换行</span><button type="button" aria-label="保存文字" title="保存文字">${icon('check')}</button><button type="button" aria-label="取消编辑" title="取消编辑">${icon('close')}</button></div>`;
     canvas.container.append(element);const input=element.querySelector('textarea');input.value=item.label;
-    editor={element,input,docId:doc.id,type,id,original:item.label};positionEditor();
+    editor={element,input,docId:doc.id,type,id,original:item.label};canvas.setEditingLabel?.({type,id});positionEditor();
     element.addEventListener('pointerdown',event=>{event.stopPropagation();if(event.target.closest('button'))event.preventDefault();});
     element.addEventListener('wheel',event=>event.stopPropagation());
     element.querySelector('[aria-label="保存文字"]').onclick=()=>finishEdit(true);
     element.querySelector('[aria-label="取消编辑"]').onclick=()=>finishEdit(false);
     input.addEventListener('keydown',event=>{event.stopPropagation();if(event.isComposing)return;if(event.key==='Escape'){event.preventDefault();finishEdit(false);}else if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();finishEdit(true);}});
+    input.addEventListener('input',positionEditor);
     input.addEventListener('blur',()=>{if(editor?.input===input)finishEdit(true,false);});
     input.focus({preventScroll:true});input.select();
   }
@@ -137,14 +138,28 @@ export function installEnhancements({canvas, getDoc, commit, toast, actions, cop
     if(!editor)return;const doc=getDoc();if(doc.id!==editor.docId){finishEdit(false);return;}
     const item=(editor.type==='node'?doc.nodes:doc.edges).find(n=>n.id===editor.id);if(!item){finishEdit(false);return;}
     const v=canvas.getViewport(), bounds=canvas.container.getBoundingClientRect();
-    const geometry=editor.type==='node'?{x:item.x,y:item.y,w:item.w,h:item.h}:{x:edgeGeometry(item,doc.nodes).labelX-100,y:edgeGeometry(item,doc.nodes).labelY-25,w:200,h:50};
-    const width=Math.min(Math.max(180,geometry.w*v.zoom),Math.max(180,bounds.width-24));
-    const height=Math.max(64,Math.min(240,geometry.h*v.zoom));
-    editor.element.style.cssText=`left:${Math.max(8,Math.min(v.x+geometry.x*v.zoom,bounds.width-width-8))}px;top:${Math.max(8,Math.min(v.y+geometry.y*v.zoom,bounds.height-height-48))}px;width:${width}px;`;
-    editor.input.style.height=`${height}px`;editor.input.style.fontSize=`${Math.max(14,Math.min(36,(item.fontSize||15)*v.zoom))}px`;
+    const node=editor.type==='node', layout=node?nodeTextLayout(item):{x:edgeGeometry(item,doc.nodes).labelX,y:edgeGeometry(item,doc.nodes).labelY,width:200,height:36,rotation:0};
+    const x=v.x+((node?item.x:0)+layout.x)*v.zoom, y=v.y+((node?item.y:0)+layout.y)*v.zoom;
+    const width=layout.width*v.zoom, height=layout.height*v.zoom, fontSize=(item.fontSize||(node?15:12))*v.zoom;
+    editor.element.classList.toggle('is-edge',!node);
+    editor.element.style.cssText=`left:${x}px;top:${y}px;width:${width}px;height:${height}px;transform:translate(-50%,-50%);color:${node?item.textColor:'#596477'};font-weight:${item.bold?600:400};`;
+    editor.input.style.cssText=`height:${height}px;font-size:${fontSize}px;transform:rotate(${layout.rotation}deg);padding:0;`;
+    // Measure native wrapping before vertically centering the draft; overflowing
+    // text can still be scrolled without resizing or covering the original shape.
+    editor.input.style.height='0px';
+    const textHeight=Math.max(fontSize*1.45,editor.input.scrollHeight);
+    editor.input.style.height=`${height}px`;
+    editor.input.style.paddingTop=`${Math.max(0,(height-textHeight)/2)}px`;
+    const hint=editor.element.querySelector('.inline-editor-hint');
+    const bottom=node?v.y+(item.y+item.h)*v.zoom:y+height/2;
+    const hintWidth=hint.offsetWidth, hintHeight=hint.offsetHeight;
+    const hintX=Math.max(hintWidth/2+8,Math.min(x,bounds.width-hintWidth/2-8));
+    const hintY=bottom+hintHeight+14<bounds.height?bottom+7:Math.max(8,(node?v.y+item.y*v.zoom:y-height/2)-hintHeight-7);
+    hint.style.left=`${hintX-x+width/2}px`;hint.style.top=`${hintY-y+height/2}px`;
   }
+
   function finishEdit(save=true,focus=true) {
-    if(!editor)return;const current=editor;editor=null;const value=current.input.value;current.element.remove();
+    if(!editor)return;const current=editor;editor=null;const value=current.input.value;current.element.remove();canvas.setEditingLabel?.(null);
     const doc=getDoc(),item=doc.id===current.docId?(current.type==='node'?doc.nodes:doc.edges).find(n=>n.id===current.id):null;
     if(save&&!canvas.readOnly&&item&&value!==current.original){
       item.label=value;canvas.render();commit({inspector:false});

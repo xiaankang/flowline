@@ -9,9 +9,24 @@ test('catalog defines thirty editable shapes in five searchable Chinese groups',
   for (const item of SHAPE_CATALOG) {
     assert.ok(groups.has(item.category)); assert.match(item.label, /[\u4e00-\u9fff]/); assert.ok(item.keywords.length);
     const first = createNode(item.id, 0, 0), second = createNode(item.id, 0, 0);
-    assert.equal(first.shape, item.id); assert.ok(first.label); assert.notEqual(first.id, second.id);
+    assert.equal(first.shape, item.id); assert.equal(typeof first.label, 'string'); assert.notEqual(first.id, second.id);
   }
   for (const id of ['rect', 'round', 'diamond', 'ellipse', 'database', 'note', 'text']) assert.ok(SHAPES.includes(id));
+});
+
+test('actors start without a caption while authored captions survive editing, storage and export', () => {
+  const actor = createNode('actor', 40, 60);
+  assert.equal(actor.label, '');
+  assert.ok(!nodeMarkup(actor).includes('参与者'));
+  assert.match(nodeMarkup(actor, { interactive: true }), /data-actor-label-hit="true"[^>]+pointer-events="all"/);
+  assert.ok(!nodeMarkup(actor).includes('data-actor-label-hit'));
+  const doc = createDiagram('blank');
+  doc.nodes = [actor, createNode('actor', 200, 60, { label: '审核员' }), createNode('actor', 360, 60, { label: '参与者' })];
+  const restored = validateDiagram(JSON.parse(serializeDiagram(doc)));
+  assert.deepEqual(restored.nodes.map(node => node.label), ['', '审核员', '参与者']);
+  const svg = diagramToSvg(restored);
+  assert.ok(svg.includes('审核员')); assert.ok(svg.includes('参与者'));
+  assert.ok(!svg.includes('data-actor-label-hit'));
 });
 
 test('all thirty shapes and styled links survive JSON export/import with independent editable IDs', () => {
