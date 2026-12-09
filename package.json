@@ -1,6 +1,6 @@
 {
   "name": "flowline",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "type": "module",
   "description": "可自托管的流程图、思维导图与 AI 协作工作台",

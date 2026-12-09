@@ -1,12 +1,12 @@
 .collab-entry svg,.collab-nav svg { width:18px; height:18px; flex:0 0 18px; }
-.collab-entry { color:#6472b5; }
+.collab-entry { color:var(--accent); }
 .collab-bar { min-height:39px; flex-shrink:0; display:flex; align-items:center; gap:12px; padding:7px 24px; background:#f8f9ff; border-bottom:1px solid #e6e9f5; font-size:12px; color:#8490a7; overflow:hidden; }
 .collab-bar-state { display:flex; align-items:center; gap:9px; flex:0 0 auto; }
 .collab-bar-title { color:#6573b3; font-weight:550; }
 .collab-sync-label { font-size:12px; color:#7b8aa0; }
 .collab-bar-pending .collab-sync-label { color:#a68249; }
 .collab-role { display:inline-flex; width:fit-content; white-space:nowrap; padding:3px 7px; border-radius:4px; background:#f0f2fa; color:#7d88aa; font-size:11px; line-height:1.4; font-weight:400; }
-.collab-role-owner { background:#efedfc; color:#8271b4; }
+.collab-role-owner { background:var(--accent-soft); color:var(--accent); }
 .collab-role-viewer { background:#f1f3f7; color:#8a94a6; }
 .collab-online-count { flex:0 0 auto; font-size:12px; color:#8a96a9; white-space:nowrap; }
 .collab-peers { min-width:0; display:flex; align-items:center; gap:8px; overflow-x:auto; scrollbar-width:none; }
@@ -16,11 +16,11 @@
 .collab-peer small { max-width:130px; overflow:hidden; text-overflow:ellipsis; font-size:11px; color:#9aa4b6; }
 .collab-bar-manage { margin-left:auto; flex:0 0 auto; padding:4px 7px; color:#7380bc; font-size:12px; white-space:nowrap; border-radius:4px; }
 .collab-bar-manage:hover { background:#eceffc; }
-#modal:has([data-collab-panel]) { width:760px; max-width:calc(100vw - 32px); }
-.collab-panel { padding:22px 28px 16px; }
+#modal:has([data-collab-panel]) { width:680px; max-width:calc(100vw - 32px); }
+.collab-panel { padding:20px 24px 16px; }
 .collab-panel h3 { font-size:15px; font-weight:600; line-height:1.6; color:#53617b; }
 .collab-panel h3 > span { margin-left:6px; color:#9ba5b7; font-size:12px; font-weight:400; }
-.collab-help { font-size:12px; line-height:1.8; color:#8995aa; margin-top:8px; overflow-wrap:anywhere; }
+.collab-help { font-size:12px; line-height:1.8; color:var(--muted); margin-top:8px; overflow-wrap:anywhere; }
 .collab-notice { background:#f1f4fc; border-radius:7px; padding:12px 14px; margin-bottom:16px; font-size:13px; line-height:1.8; color:#7a89a4; overflow-wrap:anywhere; }
 .collab-notice p + p { margin-top:5px; }
 .collab-warning { background:#fbf6eb; color:#a38455; }
@@ -31,7 +31,7 @@
 .collab-room-summary { display:flex; align-items:center; gap:10px; margin-bottom:13px; }
 .collab-live-peers { display:flex; gap:12px; align-items:center; }
 .collab-live-peers .collab-peers { flex-wrap:wrap; overflow:visible; }
-.collab-source { padding:15px 17px; background:#f7f8fc; border:1px solid #e8ecf4; border-radius:8px; margin-bottom:20px; display:flex; flex-direction:column; gap:6px; }
+.collab-source { padding:14px 16px; background:#f7f8fc; border:1px solid #e8ecf4; border-radius:8px; margin-bottom:20px; display:flex; flex-direction:column; gap:6px; }
 .collab-source > span,.collab-source small { font-size:12px; color:#909bae; }
 .collab-source strong { font-size:15px; color:#64718c; font-weight:550; overflow-wrap:anywhere; }
 .collab-create-form .field { margin-bottom:12px; }
@@ -40,7 +40,7 @@
 .collab-form-actions .button { font-size:13px; }
 .collab-empty { padding:25px 12px; text-align:center; }
 .collab-empty h3 { color:#697690; }
-.collab-empty p { font-size:14px; color:#8a97ac; line-height:1.8; max-width:440px; margin:10px auto 18px; }
+.collab-empty p { font-size:14px; color:var(--muted); line-height:1.8; max-width:440px; margin:10px auto 18px; }
 .collab-loading { font-size:13px; color:#8d99ac; padding:24px 0; }
 .collab-room-list,.collab-member-list { list-style:none; padding:0; margin:15px 0 0; }
 .collab-room-list li + li { border-top:1px solid #edf0f5; }

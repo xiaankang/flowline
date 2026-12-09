@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#5264d9">
+  <meta name="theme-color" content="#5658df">
   <meta name="description" content="登录 Flowline 流线，保存你的流程图、思维导图，与好友一起协作。">
   <title>账号 · Flowline 流线</title>
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -12,16 +12,9 @@
 <body>
   <header class="auth-header">
     <a class="brand" href="/" aria-label="返回 Flowline 工作台"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 9h14v14H9z" fill="none" stroke="currentColor" stroke-width="2.5"/><rect x="3" y="3" width="11" height="11" rx="3" fill="currentColor"/><rect x="18" y="18" width="11" height="11" rx="3" fill="currentColor"/></svg><strong>Flowline<span>流线</span></strong></a>
-    <a class="back-link" href="/">返回工作台 <span aria-hidden="true">↗</span></a>
+    <a class="back-link" href="/">返回工作台 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 10h12m-5-5 5 5-5 5"/></svg></a>
   </header>
   <main class="auth-layout">
-    <section class="auth-intro" aria-labelledby="intro-heading">
-      <span class="eyebrow">把想法连接起来</span>
-      <h1 id="intro-heading">每一个好想法，<br>都有下一步。</h1>
-      <p class="intro-copy">用流程图理清路径，用思维导图展开灵感。<br>登录自己的空间，让创作安心延续。</p>
-      <div class="idea-map" aria-hidden="true"><div class="idea-root">一个好想法</div><div class="idea-stem"></div><div class="idea-branches"><div>梳理故事脉络</div><div>连接角色关系</div><div>和好友一起完善</div></div></div>
-      <div class="intro-foot"><span class="private-dot" aria-hidden="true"></span>独立账号 · 私有文件 · 按需分享</div>
-    </section>
     <section class="auth-card" aria-labelledby="auth-title" aria-busy="true" id="auth-card">
       <div class="card-heading"><span class="card-kicker" id="auth-kicker">欢迎来到 Flowline</span><h2 id="auth-title" tabindex="-1">正在连接账号服务</h2><p id="auth-description">请稍候…</p></div>
       <div class="auth-notice error" id="auth-error" role="alert" tabindex="-1" hidden></div>
@@ -44,8 +37,45 @@
       <p class="auth-footer">无需登录，也可以<a href="/">在本浏览器绘图</a>。</p>
       <noscript><p class="auth-notice error">登录需要启用 JavaScript。请启用后刷新页面。</p></noscript>
     </section>
+    <aside class="auth-intro" aria-labelledby="intro-heading">
+      <div class="intro-art" aria-hidden="true">
+        <svg viewBox="0 0 520 400" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <pattern id="auth-grid" width="24" height="24" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#dddfff" opacity=".18"/></pattern>
+            <filter id="auth-sheet-shadow" x="-30%" y="-30%" width="160%" height="170%"><feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#292c83" flood-opacity=".24"/></filter>
+          </defs>
+          <rect x="12" y="12" width="496" height="376" rx="24" fill="url(#auth-grid)"/>
+          <path d="M30 93h32m-16-16v32M454 325h24m-12-12v24" stroke="#cacaff" stroke-width="2" opacity=".55"/>
+          <rect x="77" y="61" width="382" height="283" rx="18" transform="rotate(5 77 61)" fill="#a9a7ff" opacity=".33"/>
+          <g filter="url(#auth-sheet-shadow)" transform="rotate(-4 260 200)">
+            <rect x="62" y="51" width="396" height="294" rx="16" fill="#fff"/>
+            <path d="M62 97h396" stroke="#edf0f7"/>
+            <rect x="81" y="68" width="16" height="16" rx="4" fill="#eeedff"/>
+            <path d="M86 73h6v6h-6z" stroke="#6a63df" stroke-width="1.5"/>
+            <text x="108" y="80" fill="#43506b" font-size="13" font-weight="600">我的创作计划</text>
+            <circle cx="416" cy="76" r="2" fill="#a8b2c6"/><circle cx="426" cy="76" r="2" fill="#a8b2c6"/><circle cx="436" cy="76" r="2" fill="#a8b2c6"/>
+            <path d="M205 171h-51a18 18 0 0 0-18 18v28M315 171h51a18 18 0 0 1 18 18v28M260 193v64" stroke="#c1bdf1" stroke-width="2"/>
+            <rect x="186" y="145" width="148" height="48" rx="12" fill="#6260de"/>
+            <text x="260" y="175" text-anchor="middle" fill="#fff" font-size="16" font-weight="600">一个好想法</text>
+            <rect x="92" y="217" width="102" height="42" rx="9" fill="#f1efff" stroke="#d9d4ff"/>
+            <text x="143" y="243" text-anchor="middle" fill="#635cb1" font-size="13">梳理脉络</text>
+            <rect x="209" y="257" width="102" height="42" rx="9" fill="#edf7f4" stroke="#cfe7dd"/>
+            <text x="260" y="283" text-anchor="middle" fill="#45846f" font-size="13">展开细节</text>
+            <rect x="333" y="217" width="102" height="42" rx="9" fill="#fff5e5" stroke="#f2dfbb"/>
+            <text x="384" y="243" text-anchor="middle" fill="#a6803b" font-size="13">一起完善</text>
+            <path d="m300 201 5-20 13 15-9-1-4 6Z" fill="#fff" stroke="#7268e7" stroke-width="2" stroke-linejoin="round"/>
+            <rect x="307" y="201" width="62" height="23" rx="6" fill="#7268e7"/>
+            <text x="338" y="217" text-anchor="middle" fill="#fff" font-size="11">继续编辑</text>
+          </g>
+          <g transform="rotate(6 430 105)"><rect x="374" y="54" width="112" height="42" rx="12" fill="#e5e3ff"/><path d="m393 65 3 6 6 3-6 3-3 6-3-6-6-3 6-3 3-6Z" fill="#7164d7"/><text x="411" y="80" fill="#5650a3" font-size="13" font-weight="600">AI 生成</text></g>
+          <g transform="rotate(-7 88 330)"><rect x="29" y="310" width="129" height="43" rx="12" fill="#d9f0e9"/><circle cx="49" cy="331" r="8" fill="#70aa97"/><path d="m45 331 3 3 5-6" stroke="#fff" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/><text x="66" y="336" fill="#3d7866" font-size="13" font-weight="600">想法已保存</text></g>
+        </svg>
+      </div>
+      <div class="intro-message"><h1 id="intro-heading">从一个想法，<br>到一张清晰的图。</h1><p>用流程图理清路径，用思维导图展开灵感。<br>属于你的创作空间，随时接着上次继续。</p></div>
+      <div class="intro-foot"><span>流程图</span><span>思维导图</span><span>多人协作</span></div>
+    </aside>
   </main>
-  <footer class="page-footer">Flowline 流线 · 给创作一个清晰的空间</footer>
+  <footer class="page-footer">独立账号，私有作品，按需分享。</footer>
   <script type="module" src="/auth.js"></script>
 </body>
 </html>
