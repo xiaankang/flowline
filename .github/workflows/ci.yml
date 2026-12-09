@@ -35,6 +35,14 @@ jobs:
         run: docker compose -p flowline-uat up -d --build --wait
       - name: Test first setup, accounts, isolation and persistence
         run: node scripts/smoke-docker.mjs --run
+      - name: Restart only the disposable CI instance
+        run: docker compose -p flowline-uat restart app
+      - name: Verify accounts, works, collections and permissions after restart
+        env:
+          FLOWLINE_PORT: '4176'
+        run: |
+          docker compose -p flowline-uat up -d --wait
+          node scripts/smoke-docker.mjs --verify-persistence
       - name: Remove only the disposable CI project
         if: always()
         run: docker compose -p flowline-uat down -v --remove-orphans

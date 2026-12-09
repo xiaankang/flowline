@@ -8,6 +8,7 @@ import { openDatabase } from './server/sqlite.mjs';
 import { createAuth } from './server/auth.mjs';
 import { createModelSettings } from './server/model-settings.mjs';
 import { createWorkspaceStorage } from './server/workspace.mjs';
+import { createLibraryStorage } from './server/library.mjs';
 import { handleCollabRequest } from './worker/collab-api.js';
 import { handleAccountRequest } from './worker/account-api.js';
 import { handleAiRequest } from './worker/ai-api.js';
@@ -51,6 +52,7 @@ export async function createFlowlineServer({ env = process.env } = {}) {
   try { models = await createModelSettings({ db, dataDirectory: directory, env }); }
   catch (error) { await db.close(); throw error; }
   const workspaceStorage = createWorkspaceStorage({ db });
+  const libraryStorage = createLibraryStorage({ db });
   let stopping = false;
   const controllers = new Set();
   const server = http.createServer({ maxHeaderSize: 16384, requestTimeout: 30000, headersTimeout: 10000 }, async (req, res) => {
@@ -83,6 +85,7 @@ export async function createFlowlineServer({ env = process.env } = {}) {
           const identity = await auth.authenticate(request);
           const context = { ...env, DB: db, AUTH_PROVIDER: 'local', AUTH_IDENTITY: identity, FLOWLINE_OWNER_EMAIL_HASH: auth.adminEmailHash() };
           response = url.pathname === '/api/workspace' || url.pathname.startsWith('/api/workspace/') ? await workspaceStorage.handle(request, context)
+            : url.pathname === '/api/library' || url.pathname.startsWith('/api/library/') ? await libraryStorage.handle(request, context)
             : url.pathname === '/api/model-settings' || url.pathname.startsWith('/api/model-settings/') ? await models.handle(request, context)
             : url.pathname.startsWith('/api/ai') ? await handleAiRequest(request, context, { resolveProvider: user => models.resolveProvider(user) })
             : url.pathname.startsWith('/api/collab') ? await handleCollabRequest(request, context)

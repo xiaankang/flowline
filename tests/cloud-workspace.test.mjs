@@ -533,3 +533,64 @@ test('a rejected CAS fence cannot authorize discarding the original uncertain wr
   assert.throws(() => h.cloud.discardRejected(), error => error.code === 'rejection_not_discardable');
   assert.deepEqual(h.cloud.getSnapshot(), latest); assert.equal(h.cloud.hasPending(), true);
 });
+
+test('home refresh adopts newer saved files without a write and keeps the session usable', async t => {
+  const h = harness(t), initial = await h.load(workspace(), 3), remote = edited(initial, '另一窗口的修改');
+  h.queue.push(response({ workspace: remote, revision: 4 }));
+  const refreshed = await h.cloud.refresh();
+  assert.equal(refreshed.revision, 4);
+  assert.equal(refreshed.workspace.documents[0].nodes[0].label, '另一窗口的修改');
+  assert.deepEqual(h.calls.map(call => call.method), ['GET', 'GET']);
+  assert.equal(h.cloud.hasPending(), false);
+  h.cloud.enqueue(edited(remote, '刷新后编辑')); h.queue.push(h.ack); await h.cloud.flush();
+  assert.equal(h.calls.at(-1).payload.expectedRevision, 4);
+});
+
+test('home refresh cannot replace edits made while its read is in flight', async t => {
+  const h = harness(t), initial = await h.load(workspace(), 3), pending = deferred();
+  h.queue.push(() => pending.promise); const reading = h.cloud.refresh(); await pause();
+  h.cloud.enqueue(edited(initial, '读取期间的新修改'));
+  pending.resolve(response({ workspace: edited(initial, '远程稿'), revision: 4 }));
+  await assert.rejects(reading, { code: 'refresh_superseded' });
+  assert.equal(h.cloud.getSnapshot().documents[0].nodes[0].label, '读取期间的新修改');
+  assert.equal(h.cloud.getRevision(), 3); assert.equal(h.cloud.hasPending(), true);
+});
+
+test('home refresh preserves pending data, ignores an older account and rejects revision regression', async t => {
+  const h = harness(t), initial = await h.load(workspace(), 3);
+  h.cloud.enqueue(edited(initial, '尚未保存')); await assert.rejects(h.cloud.refresh(), { code: 'save_in_progress' });
+  assert.equal(h.calls.length, 1);
+  h.queue.push(h.ack); await h.cloud.flush();
+  h.queue.push(response({ workspace: initial, revision: 2 }));
+  await assert.rejects(h.cloud.refresh(), { code: 'invalid_response' });
+  assert.equal(h.cloud.getRevision(), 4);
+  const pending = deferred(); h.queue.push(() => pending.promise);
+  const reading = h.cloud.refresh().catch(error => error); await pause();
+  const second = workspace('B 的作品'); await h.load(second, 7, account('b'));
+  pending.resolve(response({ workspace: initial, revision: 5 }));
+  assert.equal((await reading).code, 'cancelled');
+  assert.equal(h.cloud.getSnapshot().documents[0].nodes[0].label, 'B 的作品');
+  assert.equal(h.cloud.getRevision(), 7);
+});
+
+
+test('navigation cancels a home refresh before either the confirmed base or working draft changes', async t => {
+  const h = harness(t), initial = await h.load(workspace(), 3), pending = deferred();
+  let home = true;
+  h.queue.push(() => pending.promise); const reading = h.cloud.refresh({ shouldApply: () => home }); await pause();
+  home = false;
+  pending.resolve(response({ workspace: edited(initial, '新的私人图'), revision: 4 }));
+  await assert.rejects(reading, { code: 'refresh_superseded' });
+  assert.deepEqual(h.cloud.getSnapshot(), initial); assert.equal(h.cloud.getRevision(), 3);
+  assert.equal(h.cloud.hasPending(), false);
+});
+
+for (const [status, code] of [[401, 'unauthorized'], [403, 'access_denied'], [409, 'account_changed']]) {
+  test(`home refresh clears the old session and locks identity on ${status} ${code}`, async t => {
+    const h = harness(t); await h.load();
+    h.queue.push(response({ error: { code } }, status));
+    await assert.rejects(h.cloud.refresh(), error => error.identityLost === true);
+    assert.equal(h.identities.length, 1); assert.equal(h.cloud.getSnapshot(), null);
+    assert.throws(() => h.cloud.enqueue(workspace()), { code: 'workspace_not_loaded' });
+  });
+}

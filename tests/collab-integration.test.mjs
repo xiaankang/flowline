@@ -37,6 +37,7 @@ function harness(t) {
   const document = { hidden: false, activeElement: null, body: { classList: { toggle() {} } },
     createElement: () => ({}), addEventListener(type, handler) { listeners.set(type, handler); } };
   const c = vm.createContext({
+    homeVisible:false, enterEditor() {}, refreshDashboard:async()=>true,
     aiUI:null,modelSettingsUI:null,workspaceLibraryUI:null,collabLibraryUI:null,outlineUI:null,navigationUI:null,cloudLocalError:null,renderCloudSaveStatus(){},account: identity('alice'), accountUI: { update() {} }, workspaceMode: 'local', workspaceLocked: false, identityTask: null,
     documents: [privateDoc], doc: privateDoc, activeRoom: { id: diagram.id, name: diagram.name, role: 'editor' },
     privateDocId: privateDoc.id, roomBaseline: null, roomRecovery: null, lostRoomRecovery: null, receivingRoom: false,

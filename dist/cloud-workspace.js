@@ -311,6 +311,23 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     emit(session, session.saving ? 'saving' : 'pending', session.saving ? '正在保存，后续修改已排队' : '修改等待保存到云端');
     queueSave(session); return true;
   }
+  async function refresh({ shouldApply = () => true } = {}) {
+    const session = current;
+    if (!session?.loaded) throw new CloudWorkspaceError('workspace_not_loaded', '工作区尚未加载');
+    assertActive(session);
+    if (session.error) throw session.error;
+    if (dirty(session) || session.saving || session.drain) throw new CloudWorkspaceError('save_in_progress', '请先等待当前修改保存');
+    const sequence = session.sequence, revision = session.revision;
+    let remote;
+    try { remote = readEnvelope(await request(session, 'GET')); assertActive(session); }
+    catch (error) { if (error.identityLost) return fail(session, error); throw error; }
+    // A refresh may overlap a new edit. Never replace that newer in-memory draft.
+    if (!shouldApply() || session.sequence !== sequence || session.revision !== revision || dirty(session) || session.saving || session.drain) throw new CloudWorkspaceError('refresh_superseded', '读取期间有新修改，请保存后再刷新');
+    if (remote.revision < revision) throw invalidResponse();
+    adoptBase(session, remote);
+    session.latest = { workspace: remote.workspace, text: session.confirmedText, sequence: ++session.sequence };
+    backup(session); emit(session, 'saved', '已读取最新作品'); return result(session);
+  }
   async function flush() {
     const session = current;
     if (!session) throw new CloudWorkspaceError('workspace_not_loaded', '工作区尚未加载');
@@ -359,7 +376,7 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     backup(session); emit(session, 'saved', '已采用云端版本'); return result(session);
   }
   return {
-    load, enqueue, flush, retry, reset, discardRecovery, discardRejected, awaitBackup,
+    load, enqueue, flush, retry, refresh, reset, discardRecovery, discardRejected, awaitBackup,
     getCapabilities: () => ({ incremental: false, history: false, trash: false, ...current?.capabilities }),
     getLimits: () => ({ ...current?.limits }),
     getSnapshot: () => current?.latest ? clone(current.latest.workspace) : null,

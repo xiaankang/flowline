@@ -44,6 +44,7 @@ function harness(initialDoc) {
     svg: { releasePointerCapture() {}, focus() {} }, render() {}, fit() { uiEvents.push('fit'); }, callbacks: {},
   });
   const context = vm.createContext({
+    homeVisible:false, enterEditor() {}, refreshDashboard:async()=>true,
     doc, activeRoom:null, canEdit:()=>true, documents: [doc], histories: new Map(), canvas, document, editor: null,
     KEY: 'flowline.workspace.v1', storageBlocked: false, workspaceMode:'local',workspaceLocked:false,cloudLocalError:null,accountUI:null,
     $: selector => selector === '#modal' ? modal : status,
