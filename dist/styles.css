@@ -785,7 +785,7 @@ dialog.ai-dialog { width: min(1040px, calc(100vw - 40px)); max-height: min(900px
 
 /* Hide account contents while revalidating the Sites session. */
 .workspace-locked #app,.workspace-locked #modal {visibility:hidden}
-#workspace-lock:not([hidden]) {position:fixed;inset:0;z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#f7f8fc;color:#59627b;font-size:15px;padding:24px;text-align:center}
+#workspace-lock:not([hidden]) {position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;margin:0;border:0;border-radius:0;z-index:10000;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:#f7f8fc;color:#59627b;font-size:15px;padding:24px;text-align:center}
 
 /* Connection mode stays visible and has a direct exit at every screen size. */
 .canvas-hint.is-connecting { color:#4f5fc6; background:#eef0ff; }

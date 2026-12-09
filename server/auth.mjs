@@ -153,7 +153,7 @@ export function createAuth({ db, origin, setupToken = '', secureCookies = new UR
     const condition = isSetup ? "NOT EXISTS(SELECT 1 FROM flowline_auth_users WHERE role='admin')" : "EXISTS(SELECT 1 FROM flowline_auth_users WHERE role='admin') AND (SELECT COUNT(*) FROM flowline_auth_users)<1000";
     const results = await batch([
       [`INSERT INTO flowline_auth_users(subject,email,name,password_hash,role,created_at,updated_at) SELECT ?,?,?,?,?,?,? WHERE ${condition} ON CONFLICT DO NOTHING RETURNING subject`, subject, email, name, passwordHash, isSetup ? 'admin' : 'user', timestamp, timestamp],
-      ['INSERT INTO flowline_members(subject,name,email,status,message,created_at,updated_at,request_token) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM flowline_auth_users WHERE subject=?)', subject, name, email, isSetup ? 'member' : 'pending', '', timestamp, timestamp, randomUUID(), subject],
+      ['INSERT INTO flowline_members(subject,name,email,status,message,created_at,updated_at,request_token) SELECT ?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM flowline_auth_users WHERE subject=?)', subject, name, email, 'member', '', timestamp, timestamp, randomUUID(), subject],
       ...sessionStatements(token, subject, timestamp, 'EXISTS(SELECT 1 FROM flowline_auth_users WHERE subject=?)', [subject]),
     ]);
     if (!results[0].results.length) throw failure(409, isSetup ? 'setup_complete' : 'registration_unavailable', isSetup ? '管理员已创建，请登录' : '注册未完成，请检查登录邮箱或联系管理员');
@@ -199,7 +199,7 @@ export function createAuth({ db, origin, setupToken = '', secureCookies = new UR
         if (request.method !== method) return reply({ error: { code: 'method_not_allowed', message: '请求方式不受支持' } }, 405, { Allow: method });
         if (url.search) throw invalid('此接口不接受查询参数');
         checkOrigin(request);
-        if (url.pathname.endsWith('/status')) { const required = setupRequired(); return reply({ authProvider: 'local', setupRequired: required, registrationOpen: !required, registration: 'approval', authenticated: !!sessionRow(request) }); }
+        if (url.pathname.endsWith('/status')) { const required = setupRequired(); return reply({ authProvider: 'local', setupRequired: required, registrationOpen: !required, registration: 'open', authenticated: !!sessionRow(request) }); }
         if (url.pathname.endsWith('/setup')) return await enroll(request, ip, true);
         if (url.pathname.endsWith('/register')) return await enroll(request, ip, false);
         if (url.pathname.endsWith('/login')) return await login(request, ip);

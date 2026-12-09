@@ -39,8 +39,8 @@ const workspace = document => ({ version: 1, documents: [document], templates: [
 
 test('library routes traverse real local authentication, private/collab classification and restart persistence without changing content or permissions', async t => {
   const s = await fixture(t), alice = await s.enroll('alice', true), bob = await s.enroll('bob');
-  await s.call('/api/library', bob, undefined, { status: 403 });
-  await s.call('/api/admin/members', alice, { subject: bob.subject, status: 'member' }, { method: 'PATCH' });
+  assert.equal(bob.allowed, true);
+  assert.deepEqual((await s.call('/api/library', bob)).data.collections, []);
   const doc = createDiagram('mind'), collectionId = crypto.randomUUID();
   await s.call('/api/workspace', alice, { expectedRevision: 0, workspace: workspace(doc) }, { method: 'PUT' });
   const collection = await s.call('/api/library/collections', alice, { id: collectionId, name: '作品卷一', expectedRevision: 0 }, { status: 201 });

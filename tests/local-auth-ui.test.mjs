@@ -7,9 +7,10 @@ const readyStatus = { provider: 'local', setupRequired: false, registrationOpen:
 
 function harness(search = '', responses = [json(readyStatus)]) {
   const elements = new Map(), containers = new Map(), requests = [], destinations = [], replacements = [], history = [];
+  const timers = new Map(); let now = 0, timerId = 0;
   function element(id) {
     if (!elements.has(id)) elements.set(id, {
-      id, value: '', textContent: '', hidden: false, disabled: false, readOnly: false,
+      id, value: '', textContent: '', hidden: ['auth-toast', 'auth-back'].includes(id), disabled: false, readOnly: false,
       attributes: new Map(), handlers: new Map(), reportValidity: () => true,
       addEventListener(name, callback) { this.handlers.set(name, callback); },
       setAttribute(name, value) { this.attributes.set(name, value); },
@@ -21,7 +22,7 @@ function harness(search = '', responses = [json(readyStatus)]) {
     title: '', getElementById: element,
     querySelector(selector) { if (!containers.has(selector)) containers.set(selector, { hidden: false }); return containers.get(selector); },
   };
-  const window = { location: { search, origin: 'http://localhost:4173', assign: value => destinations.push(value), replace: value => replacements.push(value) }, history: { replaceState: (_state, _title, url) => history.push(url) } };
+  const window = { location: { search, origin: 'http://localhost:4173', assign: value => destinations.push(value), replace: value => replacements.push(value) }, history: { replaceState: (_state, _title, url) => history.push(url) }, setTimeout: (callback, delay) => { const id = ++timerId; timers.set(id, { callback, at: now + delay }); return id; } };
   const fetch = async (path, options) => {
     requests.push({ path, ...options, payload: options.body === undefined ? undefined : JSON.parse(options.body) });
     assert.ok(responses.length, `Unexpected request ${path}`);
@@ -33,6 +34,7 @@ function harness(search = '', responses = [json(readyStatus)]) {
     set(values) { for (const [key, value] of Object.entries(values)) element(`auth-${key}`).value = value; },
     submit: () => element('auth-form').handlers.get('submit')({ preventDefault() {} }),
     click: id => element(id).handlers.get('click')({ currentTarget: element(id) }),
+    advance(ms) { now += ms; for (const [id, timer] of timers) if (timer.at <= now) { timers.delete(id); timer.callback(); } },
   };
 }
 
@@ -56,16 +58,24 @@ test('setup takes precedence, requires all fields and does not submit on page lo
   assert.deepEqual(h.destinations, ['/']);
 });
 
-test('registration confirms passwords locally and shows pending approval after server confirmation', async () => {
+test('registration confirms passwords locally and enters the requested work immediately after server confirmation', async () => {
   const h = harness('?mode=register&return_to=%2F%3Fcollab%3Dtest'); await h.ready;
   h.set({ name: '好友', email: 'friend@example.test', password: 'fixture password 123', confirmPassword: 'different password' });
   await h.submit(); assert.equal(h.requests.length, 1); assert.match(h.el('auth-error').textContent, /不一致/);
-  h.set({ confirmPassword: 'fixture password 123' }); h.enqueue(json({ ok: true, account: { role: 'pending' } })); await h.submit();
+  h.set({ confirmPassword: 'fixture password 123' }); h.enqueue(json({ ok: true, account: { authenticated: true, role: 'member' } })); await h.submit();
   assert.equal(h.requests[1].path, '/api/auth/register'); assert.equal(h.requests[1].credentials, 'same-origin');
   assert.equal(h.requests[1].redirect, 'error'); assert.equal(h.requests[1].mode, 'same-origin');
-  assert.equal(h.el('auth-form').hidden, true); assert.equal(h.el('auth-actions').hidden, false);
-  assert.match(h.el('auth-title').textContent, /等待管理员批准/); assert.deepEqual(h.destinations, []);
-  assert.equal(h.el('auth-continue').href, '/?collab=test'); assert.equal(h.el('auth-password').value, '');
+  assert.equal(h.el('auth-actions').hidden, true); assert.deepEqual(h.destinations, ['/?collab=test']);
+  assert.doesNotMatch(h.el('auth-title').textContent, /等待|批准/);
+});
+
+test('registration without a return path enters the workbench, and rejected registration keeps the form', async () => {
+  const h = harness('?mode=register'); await h.ready;
+  h.set({ name: '好友', email: 'friend@example.test', password: 'fixture password 123', confirmPassword: 'fixture password 123' });
+  h.enqueue(json({ error: { message: '此邮箱已注册' } }, 409)); await h.submit();
+  assert.deepEqual(h.destinations, []); assert.equal(h.el('auth-email').value, 'friend@example.test');
+  assert.equal(h.el('auth-form').hidden, false); assert.equal(h.el('auth-back').hidden, true);
+  h.enqueue(json({ ok: true })); await h.submit(); assert.deepEqual(h.destinations, ['/']);
 });
 
 test('failed login retains form values and retries without stale errors, then navigates to the shared file', async () => {
@@ -117,6 +127,21 @@ test('expired password session shows a usable login form instead of a dead-end s
   assert.equal(h.requests.at(-1).path, '/api/auth/login');
 });
 
+test('password session expiry or concurrent change returns to login without reusing either password', async () => {
+  for (const [status, code] of [[401, 'unauthorized'], [409, 'account_changed']]) {
+    const h = harness('?mode=password&return_to=%2F%3Fdoc%3Dprivate-test', [json({ ...readyStatus, authenticated: true }), json({ authenticated: true, email: 'author@example.test' })]); await h.ready;
+    h.set({ currentPassword: 'old fixture password', password: 'new fixture password', confirmPassword: 'new fixture password' });
+    h.enqueue(json({ error: { code, message: '请重新登录' } }, status)); await h.submit();
+    assert.equal(h.el('auth-title').textContent, '登录你的空间'); assert.equal(h.el('auth-back').hidden, true);
+    assert.equal(h.el('auth-email').value, 'author@example.test');
+    for (const field of ['currentPassword', 'password', 'confirmPassword']) assert.equal(h.el('auth-' + field).value, '');
+    assert.deepEqual(h.history, ['/auth?return_to=%2F%3Fdoc%3Dprivate-test']);
+    assert.match(h.el('auth-notice').textContent, /重新登录/); assert.equal(h.el('auth-error').hidden, true);
+    h.set({ password: 'reentered fixture password' }); h.enqueue(json({ ok: true })); await h.submit();
+    assert.equal(h.requests.at(-1).path, '/api/auth/login'); assert.deepEqual(h.destinations, ['/?doc=private-test']);
+  }
+});
+
 test('anonymous logout route returns to login without posting logout or showing a success page', async () => {
   const h = harness('?mode=logout&return_to=%2F%3Fcollab%3Dfixture', [json(readyStatus), json({ authenticated: false })]); await h.ready;
   assert.equal(h.el('auth-form').hidden, false); assert.equal(h.el('auth-submit').textContent, '登录');
@@ -124,10 +149,34 @@ test('anonymous logout route returns to login without posting logout or showing 
   assert.deepEqual(h.history, ['/auth?return_to=%2F%3Fcollab%3Dfixture']);
 });
 
-test('logout notice accompanies the ordinary login form and is removed from history', async () => {
-  const h = harness('?notice=logged-out'); await h.ready;
+test('logout toast lasts two seconds and is consumed once without changing the login form', async () => {
+  const h = harness('?notice=logged-out&return_to=%2F%3Fcollab%3Dfixture'); await h.ready;
   assert.equal(h.el('auth-form').hidden, false); assert.equal(h.el('auth-actions').hidden, true);
-  assert.equal(h.el('auth-notice').textContent, '已退出登录。'); assert.deepEqual(h.history, ['/auth']);
+  assert.equal(h.el('auth-notice').hidden, true); assert.equal(h.el('auth-toast').textContent, '已退出登录');
+  assert.deepEqual(h.history, ['/auth?return_to=%2F%3Fcollab%3Dfixture']);
+  h.advance(1999); assert.equal(h.el('auth-toast').hidden, false);
+  h.advance(1); assert.equal(h.el('auth-toast').hidden, true); assert.equal(h.el('auth-toast').textContent, '');
+  h.enqueue(json(readyStatus)); await h.retry(); assert.equal(h.el('auth-toast').hidden, true); assert.equal(h.history.length, 1);
+  const refreshed = harness(new URL(h.history[0], 'http://localhost:4173').search); await refreshed.ready;
+  assert.equal(refreshed.el('auth-toast').hidden, true); assert.deepEqual(refreshed.history, []);
+});
+
+test('logout toast is still consumed when account status fails and retry does not show it again', async () => {
+  const h = harness('?notice=logged-out', [json({ error: { message: '服务暂不可用' } }, 503)]); await h.ready;
+  assert.deepEqual(h.history, ['/auth']); assert.equal(h.el('auth-toast').hidden, false);
+  h.advance(2000); h.enqueue(json(readyStatus)); await h.retry();
+  assert.equal(h.el('auth-toast').hidden, true); assert.equal(h.history.length, 1);
+});
+
+test('workbench return link appears only for a confirmed signed-in account and hides during rechecking', async () => {
+  const anonymous = harness(); await anonymous.ready;
+  assert.equal(anonymous.el('auth-back').hidden, true); assert.equal(anonymous.el('auth-actions').hidden, true);
+  const signedIn = harness('', [json({ ...readyStatus, authenticated: true })]); await signedIn.ready;
+  assert.equal(signedIn.el('auth-back').hidden, false);
+  let resolve;
+  signedIn.enqueue(() => new Promise(done => { resolve = done; })); const checking = signedIn.retry();
+  assert.equal(signedIn.el('auth-back').hidden, true);
+  resolve(json(readyStatus)); await checking; assert.equal(signedIn.el('auth-back').hidden, true);
 });
 
 test('status failure has a deliberate retry and text-only server errors', async () => {

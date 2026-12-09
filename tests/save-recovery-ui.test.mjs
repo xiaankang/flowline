@@ -21,11 +21,14 @@ function harness(cloud, { actualToast = false } = {}) {
   const elements = new Map(), downloads = [], notices = [], replacements = [], listeners = new Map(), timers = new Map();
   let now = Date.now(), nextTimer = 1;
   class ClockDate extends Date { static now() { return now; } }
-  function node() {
+  function node(tagName = 'div') {
     let html = '';
     const classes = new Set(), attributes = new Map();
     return {
-      id: '', textContent: '', title: '', hidden: false, disabled: false, isConnected: true, children: [], renderCount: 0,
+      tagName: tagName.toUpperCase(), id: '', textContent: '', title: '', hidden: false, disabled: false, isConnected: true, children: [], renderCount: 0, open: false,
+      showModal() { assert.equal(this.tagName, 'DIALOG'); this.open = true; },
+      close() { assert.equal(this.tagName, 'DIALOG'); this.open = false; },
+      addEventListener() {},
       classList: {
         toggle(name, force) { const add = force ?? !classes.has(name); if (add) classes.add(name); else classes.delete(name); return add; },
         add(...names) { names.forEach(name => classes.add(name)); }, remove(...names) { names.forEach(name => classes.delete(name)); }, contains(name) { return classes.has(name); },
@@ -51,13 +54,13 @@ function harness(cloud, { actualToast = false } = {}) {
       remove() { this.isConnected = false; for (const child of this.children) child.remove(); if (this.id && elements.get('#' + this.id) === this) elements.delete('#' + this.id); },
     };
   }
-  for (const id of ['#app', '#modal', '#save-status', '#workspace-lock', '#toast', '#modal-content .modal-header']) elements.set(id, node());
-  const document = { title: '', body: node(), createElement: () => node() };
+  for (const id of ['#app', '#modal', '#save-status', '#toast', '#modal-content .modal-header']) elements.set(id, node(id === '#modal' ? 'dialog' : 'div'));
+  const document = { title: '', body: node(), createElement: tagName => node(tagName) };
   const context = vm.createContext({
     cloud, account: { ...account }, accountUI: null, workspaceMode: 'cloud', activeRoom: null, workspaceLocked: false, cloudLocalError: null,
     memoryWorkspace: clone(cloud.getSnapshot()),
     workspaceSnapshot: () => clone(context.memoryWorkspace),
-    collab: null, roomRecovery: null, lostRoomRecovery: null,
+    collab: null, roomRecovery: null, lostRoomRecovery: null, expiredAccountRecovery: null,
     window: { addEventListener(type, listener) { listeners.set(type, listener); } },
     document, doc: { name: '测试稿' }, Blob, Date: ClockDate,
     setTimeout(callback, delay) { const id = nextTimer++; timers.set(id, { callback, at: now + delay }); return id; },
@@ -162,6 +165,7 @@ async function conflictHarness(t) {
 test('conflict recovery locks the canvas, requires backup, and then uses a fresh cloud version', async t => {
   const h = await conflictHarness(t); h.context.setWorkspaceLock(false);
   assert.equal(h.context.workspaceLocked, true);
+  assert.equal(h.overlay().tagName, 'DIALOG'); assert.equal(h.overlay().open, true);
   const backup = h.overlay().children[1], adopt = h.overlay().children[2];
   assert.equal(adopt.disabled, true);
   backup.onclick(); assert.equal(adopt.disabled, false);
@@ -169,6 +173,7 @@ test('conflict recovery locks the canvas, requires backup, and then uses a fresh
   await adopt.onclick();
   assert.deepEqual(h.replacements, [h.remote]);
   assert.equal(h.cloud.hasPending(), false); assert.equal(h.context.workspaceLocked, false);
+  assert.equal(h.overlay().open, false);
   assert.equal(h.status(), '已保存');
   assert.match(h.elements.get('#save-status').title, /已保存到私有云空间/);
 });

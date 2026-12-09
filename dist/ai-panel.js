@@ -467,5 +467,10 @@ export function installAiPanel({ getDoc, getSelection, getAccount, onSignIn, onA
   modal.addEventListener('cancel', cancel);
   new MutationObserver(() => { if (active && panel && content.querySelector('[data-ai-panel]') !== panel) cancel(); }).observe(content, { childList: true });
   function reset() {configurationEpoch++;cancel();accountSubject=null;Object.keys(drafts).forEach(key=>drafts[key]='');result=null;snapshot=null;reviewSession=null;error='';notice='';service={state:'idle'};if(panel)panel.innerHTML='';panel=null;cooldownUntil=0;}
-  return { show, cancel, reset };
+  function getDraftBackup() {
+    const names = { generate: '生成新图', expand: '扩展内容', rewrite: '修改图表', review: '检查图表' };
+    const text = Object.entries(drafts).filter(([, value]) => value.trim()).map(([key, value]) => `${names[key]}\n${value}`).join('\n\n');
+    return text ? `Flowline AI 输入备份\n图表类型：${kind === 'mind' ? '思维导图' : '流程图'}\n\n${text}` : null;
+  }
+  return { show, cancel, reset, getDraftBackup };
 }

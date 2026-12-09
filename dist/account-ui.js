@@ -11,7 +11,7 @@ function accountLink(value) {
 }
 
 /** Account controls have no workspace cache; the application owns all data/mode changes. */
-export function installAccountUI({ getAccount, getMode, showModal, closeModal, modalHeader, toast, onUseLocal, onUseCloud, onImportLocal, onExportWorkspace, onRetrySave, hasPending, getSaveState, onAccountRefresh, onBeforeSignOut, onConfigureModel }) {
+export function installAccountUI({ getAccount, getMode, showModal, closeModal, modalHeader, toast, onImportLocal, onExportWorkspace, onRetrySave, hasPending, getSaveState, onAccountRefresh, onBeforeSignOut, onConfigureModel }) {
   const modal = document.querySelector('#modal');
   let panel = null, generation = 0, busy = '', error = '', notice = '';
   let members = [], membersLoaded = false, membersLoading = false, membersError = '', confirmation = null;
@@ -35,7 +35,7 @@ export function installAccountUI({ getAccount, getMode, showModal, closeModal, m
   function updateEntry() {
     const value = account(), dirty = pending();
     const label = value?.authenticated ? (value.name || '我的账号') : '登录 / 注册';
-    const detail = dirty ? '未保存' : value?.loading ? '正在确认账号' : value === null || value?.unavailable ? '账号暂不可用' : value?.authenticated ? (value.role === 'pending' ? '等待管理员批准' : cloud() ? '账号设置' : '本浏览器作品') : '保存作品，开启协作';
+    const detail = dirty ? '未保存' : value?.loading ? '正在确认账号' : value === null || value?.unavailable ? '账号暂不可用' : value?.authenticated ? '账号设置' : '登录后管理作品';
     document.querySelectorAll('[data-account-entry]').forEach(entry => {
       entry.querySelector('[data-account-mode]').textContent = label;
       entry.querySelector('[data-account-state]').textContent = detail;
@@ -48,7 +48,7 @@ export function installAccountUI({ getAccount, getMode, showModal, closeModal, m
 
   function identityMarkup(value) {
     if (value?.loading) return '<div class="account-identity"><div><h3>正在确认登录状态…</h3><p>本地文件仍保存在当前浏览器。</p></div></div>';
-    if (value === null || value?.unavailable) return `<div class="account-notice account-warning" role="status"><strong>暂时无法获取账号状态</strong><p>请检查网络后重试。本地文件仍可继续使用。</p>${onAccountRefresh ? button('重新获取账号', 'refresh', '', !!busy) : ''}</div>`;
+    if (value === null || value?.unavailable) return `<div class="account-notice account-warning" role="status"><strong>暂时无法获取账号状态</strong><p>请检查网络后重试，已保存的作品不会受到影响。</p>${onAccountRefresh ? button('重新获取账号', 'refresh', '', !!busy) : ''}</div>`;
     if (!value.authenticated) {
       const signIn = accountLink(value.signInUrl);
       return `<div class="account-identity"><span class="account-avatar-large" aria-hidden="true">我</span><div><h3>尚未登录</h3><p>登录后继续管理你的作品。</p></div>${signIn ? `<a class="button primary" href="${esc(signIn)}" target="_top" data-account-navigation="signin">登录账号</a>` : ''}</div>`;
@@ -57,14 +57,14 @@ export function installAccountUI({ getAccount, getMode, showModal, closeModal, m
     const local = value.authProvider === 'local';
     const passwordUrl = new URL('/auth?mode=password', window.location.href);
     if (local) { const current = new URL(window.location.href); passwordUrl.searchParams.set('return_to', current.pathname + current.search); }
-    return `<div class="account-identity"><span class="account-avatar-large" aria-hidden="true">${esc([...(value.name || '我')][0])}</span><div><h3>${esc(value.name || '已登录账号')}</h3>${local && value.email ? `<p class="account-help">${esc(value.email)}</p>` : ''}<span class="account-role account-role-${esc(value.role || 'visitor')}">${ROLE_LABELS[value.role] || '已登录'}</span></div></div><div class="account-profile-actions">${local ? `<a class="button" href="${esc(passwordUrl.href)}" target="_top" data-account-navigation="password">修改密码</a>` : ''}${signOut ? `<a class="button account-signout" href="${esc(signOut)}" target="_top" data-account-navigation="signout">退出登录</a>` : ''}</div>`;
+    return `<div class="account-identity"><span class="account-avatar-large" aria-hidden="true">${esc([...(value.name || '我')][0])}</span><div><h3>${esc(value.name || '已登录账号')}</h3>${local && value.email ? `<p class="account-help">${esc(value.email)}</p>` : ''}<span class="account-role account-role-${esc(value.role || 'visitor')}">${local&&value.role==='member'?'普通成员':ROLE_LABELS[value.role] || '已登录'}</span></div></div><div class="account-profile-actions">${local ? `<a class="button" href="${esc(passwordUrl.href)}" target="_top" data-account-navigation="password">修改密码</a>` : ''}${signOut ? `<a class="button account-signout" href="${esc(signOut)}" target="_top" data-account-navigation="signout">退出登录</a>` : ''}</div>`;
   }
 
   function spacesMarkup(value) {
-    const allowed = permitted(value), inCloud = cloud();
-    return `<details class="account-section account-details" data-account-section="storage" ${expanded.has('storage') ? 'open' : ''}><summary>文件存储与备份<span>${inCloud ? '保存在账号中' : '保存在此浏览器'}</span></summary><div class="account-details-body"><p class="account-help">${inCloud ? '当前作品仅自己可见，需要协作时再分享。' : '当前作品保存在此浏览器；换设备或清理浏览器前，请先导出备份。'}</p>
-      <div class="account-space-actions">${button('导出全部作品备份', 'export', '', !!busy || !onExportWorkspace)}${allowed ? inCloud ? `${button('导入本浏览器文件', 'import', '', !!busy || !onImportLocal)}${button('查看本浏览器作品', 'local', '', !!busy || !onUseLocal)}` : button('返回账号作品', 'cloud', 'primary-soft', !!busy || !onUseCloud) : ''}</div>
-      ${allowed ? '<p class="account-help">本浏览器与账号中的作品分别保存。切换不会搬移文件，导入前会请你确认。</p>' : ''}</div></details>`;
+    if(!permitted(value))return '';
+    return `<details class="account-section account-details" data-account-section="storage" ${expanded.has('storage') ? 'open' : ''}><summary>文件存储与备份<span>保存在账号中</span></summary><div class="account-details-body"><p class="account-help">作品保存在当前账号，仅自己可见，需要协作时再分享。</p>
+      <div class="account-space-actions">${button('导出全部作品备份', 'export', '', !!busy || !onExportWorkspace)}${button('导入本浏览器旧作品', 'import', '', !!busy || !onImportLocal)}</div>
+      <p class="account-help">旧版本保存在浏览器中的作品不会自动导入。导入前会显示数量并请你确认，原件会保留。</p></div></details>`;
   }
 
   function saveWarning() {
@@ -74,7 +74,8 @@ export function installAccountUI({ getAccount, getMode, showModal, closeModal, m
 
   function requestMarkup(value) {
     if (!value?.authenticated || !['visitor', 'pending', 'blocked'].includes(value.role)) return '';
-    if (value.role === 'blocked') return `<section class="account-section"><div class="account-section-heading"><h3>云空间访问已停用</h3>${onAccountRefresh ? button('刷新访问状态', 'refresh', '', !!busy) : ''}</div><p class="account-help">如需恢复，请联系站点管理员。你仍可使用本地工作台。</p></section>`;
+    if (value.role === 'blocked') return `<section class="account-section"><div class="account-section-heading"><h3>账号已停用</h3>${onAccountRefresh ? button('刷新访问状态', 'refresh', '', !!busy) : ''}</div><p class="account-help">如需恢复，请联系站点管理员。</p></section>`;
+    if(value.authProvider==='local')return `<section class="account-section"><h3>账号状态需要刷新</h3><p class="account-help">注册后即可开始创作，请刷新账号状态后重试。</p>${onAccountRefresh ? button('刷新账号状态', 'refresh', '', !!busy) : ''}</section>`;
     return `<section class="account-section"><div class="account-section-heading"><h3>${value.role === 'pending' ? '申请正在等待审核' : '申请使用账号功能'}</h3>${value.role === 'pending' && onAccountRefresh ? button('查看审核结果', 'refresh', '', !!busy) : ''}</div><p class="account-help">${value.role === 'pending' ? '申请已提交，无需重复申请。管理员批准后即可使用账号存储、AI 和协作。' : '告诉管理员你是谁，批准后即可使用账号存储、AI 和协作。'}</p><details class="account-details account-request-details" data-account-section="request" ${expanded.has('request') || value.role === 'visitor' ? 'open' : ''}><summary>${value.role === 'pending' ? '补充申请说明' : '填写申请'}</summary><form data-account-request class="account-request-form"><label class="field">你的称呼<input name="name" aria-label="申请称呼" maxlength="80" autocomplete="name" required value="${esc(draft.name)}" ${busy ? 'disabled' : ''}></label><label class="field">申请说明<span class="account-optional">选填，最多 500 字</span><textarea name="message" aria-label="申请说明" maxlength="500" rows="3" placeholder="例如：我是小林，想用来整理学习笔记。" ${busy ? 'disabled' : ''}>${esc(draft.message)}</textarea></label><div class="account-request-footer"><span class="account-help">管理员可看到你的称呼与申请说明。</span><button class="button primary" type="submit" ${busy ? 'disabled' : ''}>${busy === 'request' ? '正在提交…' : value.role === 'pending' ? '更新申请' : '提交申请'}</button></div></form></details></section>`;
   }
 
@@ -83,14 +84,15 @@ export function installAccountUI({ getAccount, getMode, showModal, closeModal, m
     const confirming = confirmation === member.subject;
     const approve = `<button type="button" class="button primary-soft" data-account-member="member" data-subject="${subject}" ${busy || membersLoading ? 'disabled' : ''}>${status === 'blocked' ? '恢复访问' : '批准访问'}</button>`;
     const block = `<button type="button" class="button account-block" data-account-member="confirm-block" data-subject="${subject}" ${busy || membersLoading ? 'disabled' : ''}>${status === 'pending' ? '拒绝申请' : '停用访问'}</button>`;
-    return `<li class="account-member"><div class="account-member-info"><div class="account-member-name"><strong>${esc(name)}</strong><span class="account-role account-role-${esc(status)}">${MEMBER_LABELS[status]}</span></div>${member.email ? `<p>${esc(member.email)}</p>` : ''}${member.message ? `<p>${esc(member.message)}</p>` : ''}</div><div class="account-member-actions">${status === 'pending' || status === 'blocked' ? approve : ''}${status !== 'blocked' ? block : ''}</div>${confirming ? `<div class="account-member-confirm"><p>${status === 'pending' ? '拒绝' : '停用'}「${esc(name)}」的云空间访问？此操作不会删除对方的文件。</p><div>${button('取消', 'cancel-block', '', !!busy)}<button type="button" class="button danger" data-account-member="blocked" data-subject="${subject}" ${busy ? 'disabled' : ''}>确认${status === 'pending' ? '拒绝' : '停用'}</button></div></div>` : ''}</li>`;
+    return `<li class="account-member"><div class="account-member-info"><div class="account-member-name"><strong>${esc(name)}</strong><span class="account-role account-role-${esc(status)}">${account()?.authProvider==='local'&&status==='member'?'正常使用':MEMBER_LABELS[status]}</span></div>${member.email ? `<p>${esc(member.email)}</p>` : ''}${member.message ? `<p>${esc(member.message)}</p>` : ''}</div><div class="account-member-actions">${status === 'pending' || status === 'blocked' ? approve : ''}${status !== 'blocked' ? block : ''}</div>${confirming ? `<div class="account-member-confirm"><p>${status === 'pending' ? '拒绝' : '停用'}「${esc(name)}」的云空间访问？此操作不会删除对方的文件。</p><div>${button('取消', 'cancel-block', '', !!busy)}<button type="button" class="button danger" data-account-member="blocked" data-subject="${subject}" ${busy ? 'disabled' : ''}>确认${status === 'pending' ? '拒绝' : '停用'}</button></div></div>` : ''}</li>`;
   }
 
   function membersMarkup(value) {
     if (!permitted(value) || value.role !== 'owner') return '';
-    return `<details class="account-section account-details account-members" data-account-section="members" ${expanded.has('members') ? 'open' : ''}><summary>成员管理${membersLoaded ? `<span>${members.filter(member => member.status === 'pending').length} 个待审批</span>` : ''}</summary><div class="account-details-body"><div class="account-section-heading"><h3>注册申请与访问权限</h3>${button(membersLoading ? '刷新中…' : '刷新列表', 'members', '', !!busy || membersLoading)}</div><p class="account-help">${value.authProvider === 'local' ? '注册会自动提交申请。邮箱尚未经邮件验证，请与本人核实身份后批准。' : '对方需先登录并提交申请。'}批准后各自管理作品，不会自动共享文件。</p>${membersError ? `<div class="account-notice account-warning" role="alert">${esc(membersError)}</div>` : ''}${membersLoading && !membersLoaded ? '<p class="account-loading" role="status">正在读取申请与访问名单…</p>' : membersLoaded ? ['pending', 'member', 'blocked'].map(status => {
+    const local=value.authProvider==='local',statuses=local?['member','blocked']:['pending','member','blocked'];
+    return `<details class="account-section account-details account-members" data-account-section="members" ${expanded.has('members') ? 'open' : ''}><summary>成员管理${membersLoaded ? `<span>${local?members.length+' 位成员':members.filter(member => member.status === 'pending').length+' 个待审批'}</span>` : ''}</summary><div class="account-details-body"><div class="account-section-heading"><h3>${local?'账号与访问权限':'注册申请与访问权限'}</h3>${button(membersLoading ? '刷新中…' : '刷新列表', 'members', '', !!busy || membersLoading)}</div><p class="account-help">${local ? '注册后即可使用。成员各自管理作品，不会自动共享文件。邮箱尚未经邮件验证，请按需核实身份。' : '对方需先登录并提交申请。批准后各自管理作品，不会自动共享文件。'}</p>${membersError ? `<div class="account-notice account-warning" role="alert">${esc(membersError)}</div>` : ''}${membersLoading && !membersLoaded ? '<p class="account-loading" role="status">正在读取成员名单…</p>' : membersLoaded ? statuses.map(status => {
       const rows = members.filter(member => member.status === status && member.subject !== value.subject);
-      return `<div class="account-member-group"><h4>${MEMBER_LABELS[status]}<span>${rows.length}</span></h4>${rows.length ? `<ul>${rows.map(memberMarkup).join('')}</ul>` : '<p class="account-empty">暂无记录</p>'}</div>`;
+      return `<div class="account-member-group"><h4>${local&&status==='member'?'正常使用':MEMBER_LABELS[status]}<span>${rows.length}</span></h4>${rows.length ? `<ul>${rows.map(memberMarkup).join('')}</ul>` : '<p class="account-empty">暂无记录</p>'}</div>`;
     }).join('') : ''}</div></details>`;
   }
 
@@ -178,7 +180,7 @@ export function installAccountUI({ getAccount, getMode, showModal, closeModal, m
       if (result?.member?.subject === subject && ['pending', 'member', 'blocked'].includes(result.member.status)) members = members.map(member => member.subject === subject ? result.member : member);
       confirmation = null;
       return true;
-    }, status === 'member' ? '已批准云空间访问。' : '已停用云空间访问，对方的文件未删除。');
+    }, status === 'member' ? account()?.authProvider==='local'?'已恢复账号访问。':'已批准云空间访问。' : '已停用账号访问，对方的文件未删除。');
     if (changed && owns()) await loadMembers();
   }
 
@@ -255,7 +257,7 @@ export function installAccountUI({ getAccount, getMode, showModal, closeModal, m
       if (action === 'configure-model') { if (permitted(account()) && account().authProvider === 'local') onConfigureModel?.(); return; }
       if (action === 'members') { void loadMembers(); return; }
       if (action === 'cancel-block') { confirmation = null; render(); return; }
-      const hooks = { local: onUseLocal, cloud: onUseCloud, import: onImportLocal, export: onExportWorkspace, 'retry-save': onRetrySave, refresh: onAccountRefresh };
+      const hooks = { import: onImportLocal, export: onExportWorkspace, 'retry-save': onRetrySave, refresh: onAccountRefresh };
       void run(action, hooks[action]);
     });
     render(); updateEntry();

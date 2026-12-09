@@ -18,9 +18,9 @@ test('independent accounts expose password management and verify unsaved work be
   assert.equal(h.topLocation.href, 'https://flowline.test/');
 });
 
-test('independent admin approval exposes escaped claimed emails and omits self-management', async t => {
+test('independent account management exposes escaped claimed emails and omits self-management', async t => {
   const h = harness(t, { ...owner, authProvider: 'local' });
-  h.enqueue(json({ members: [{ ...applicant, email: '<fake>@example.test' }, { ...owner, status: 'member' }] }));
+  h.enqueue(json({ members: [{ ...applicant, status: 'member', email: '<fake>@example.test' }, { ...owner, status: 'member' }] }));
   h.show(); await settle();
   assert.match(h.html(), /&lt;fake&gt;@example.test/); assert.doesNotMatch(h.html(), /<fake>/);
   assert.match(h.html(), /邮箱尚未经邮件验证/); assert.doesNotMatch(h.html(), /data-subject="fixture-owner"/);
@@ -208,8 +208,8 @@ test('local sign out cannot submit if the account changed while saving', async t
 
 test('a successful hook may close the account panel without a late redraw', async t => {
   let h;
-  h = harness(t, { ...visitor, role: 'member', allowed: true }, { onUseCloud: async () => { h.replace(); return true; } }); h.show();
-  h.action('cloud'); await settle(); assert.equal(h.html(), '');
+  h = harness(t, { ...visitor, role: 'member', allowed: true }, { onImportLocal: async () => { h.replace(); return true; } }); h.show();
+  h.action('import'); await settle(); assert.equal(h.html(), '');
 });
 
 
@@ -224,4 +224,16 @@ test('only approved independent accounts can open their personal model settings'
   h.action('configure-model'); await settle(); assert.equal(opened, 1);
   h.account({ ...member, authProvider: 'legacy' });
   assert.doesNotMatch(h.html(), /data-account-action="configure-model"/);
+});
+
+test('account storage offers explicit legacy import without local workspace switches or approval steps', async t => {
+  let local = 0, cloud = 0, imported = 0;
+  const h = harness(t, { ...visitor, role: 'member', allowed: true, authProvider: 'local' }, {
+    onUseLocal() { local++; }, onUseCloud() { cloud++; }, onImportLocal() { imported++; },
+  });
+  h.mode('cloud'); h.show();
+  assert.match(h.html(), /作品保存在当前账号/); assert.match(h.html(), /导入本浏览器旧作品/);
+  assert.match(h.html(), /不会自动导入/); assert.doesNotMatch(h.html(), /data-account-action="(?:local|cloud)"|提交申请|等待管理员批准/);
+  h.action('local'); h.action('cloud'); await settle(); assert.equal(local, 0); assert.equal(cloud, 0);
+  h.action('import'); await settle(); assert.equal(imported, 1);
 });

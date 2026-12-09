@@ -66,7 +66,7 @@ test('sign-in and quota helpers use the local account route and bounded retry de
 // replaced by simple elements, while requests, event handlers and epochs run.
 const panelSource = fs.readFileSync(new URL('../dist/ai-panel.js', import.meta.url), 'utf8')
   .replace(/^import .*;\n/gm, '').replace(/^export /gm, '')
-  .replace('return { show, cancel, reset };', 'return { show, cancel, reset, run, read: () => ({ reviewSession, reviewView, loading, service, error, notice, applying }) };');
+  .replace('return { show, cancel, reset, getDraftBackup };', 'return { show, cancel, reset, getDraftBackup, run, read: () => ({ reviewSession, reviewView, loading, service, error, notice, applying }) };');
 function panelHarness(hooks = {}) {
   const { source, review, graph } = fixture();
   const handlers = new Map(), requests = [], responses = [], applied = [], created = [], previews = [];
@@ -109,9 +109,9 @@ function wireAccountRefresh(h, initialAccount) {
   const source = fs.readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
   const context = vm.createContext({
     account: initialAccount, workspaceMode: 'local', workspaceLocked: false, identityTask: null, identityOptions: null,
-    aiUI: h.api, activeRoom: null, lostRoomRecovery: null, cloudLocalError: null,
+    aiUI: h.api, activeRoom: null, roomOpening: null, expiredAccountRecovery: null, lostRoomRecovery: null, cloudLocalError: null,
     advancedUI: null, modelSettingsUI: null, workspaceLibraryUI: null, collabLibraryUI: null, outlineUI: null, navigationUI: null, templateUI: null,
-    homeVisible: false, documents: [h.source], doc: h.source, currentId: h.source.id, clipboard: null, histories: new Map(), fileFilters: {}, cloudTemplates: [],
+    homeVisible: false, dashboardReady: true, location: {pathname:'/',search:'',hash:''}, signInDestination:()=>'/auth', documents: [h.source], doc: h.source, currentId: h.source.id, clipboard: null, histories: new Map(), fileFilters: {}, cloudTemplates: [],
     clone: value => structuredClone(value), createDiagram,
     cloud: { reset() {}, getSnapshot: () => null, load: async () => ({ workspace: { documents: [h.source], currentId: h.source.id, templates: [] } }) },
     collab: { resume() {} }, accountUI: { update() {} },
@@ -476,4 +476,11 @@ test('after sign-in a consumed draft opens editable input without automatic mode
   assert.equal(h.element('[data-ai-submit]').disabled, false);
   assert.equal(h.requests.length, 1); assert.equal(h.requests[0].url, '/api/ai/status');
   assert.equal(h.created.length, 0); assert.equal(h.applied.length, 0);
+});
+
+test('AI input backup preserves authored text and is cleared on account reset', async () => {
+  const h = panelHarness(); await h.show('generate'); h.input('尚未提交的生成提示'); h.kind('mind');
+  const backup = h.api.getDraftBackup(); assert.match(backup, /尚未提交的生成提示/); assert.match(backup, /思维导图/);
+  assert.ok(!backup.includes('glm-5.3')); assert.ok(!backup.includes('用户资料'));
+  h.api.reset(); assert.equal(h.api.getDraftBackup(), null);
 });

@@ -118,25 +118,35 @@ async function run() {
     records.accounts[key] = account; await savePrivate(); return account;
   }
   let admin, alice, bob;
-  await check('independent admin bootstrap and two pending registrations', async () => {
+  await check('independent admin bootstrap and two immediately available registrations', async () => {
     admin = await enroll('admin', 'UAT 管理员', true);
     alice = await enroll('alice', 'UAT 作者甲'); bob = await enroll('bob', 'UAT 作者乙');
-    assert.equal(admin.role, 'owner'); assert.equal(alice.role, 'pending'); assert.equal(bob.role, 'pending');
-    assert.equal((await call('/api/auth/status')).data.setupRequired, false);
-    assert.equal((await call('/api/account', alice)).data.authProvider, 'local');
+    assert.equal(admin.role, 'owner'); assert.equal(admin.allowed, true);
+    for (const user of [alice, bob]) {
+      assert.equal(user.role, 'member'); assert.equal(user.allowed, true);
+      const account = (await call('/api/account', user)).data;
+      assert.equal(account.subject, user.subject); assert.equal(account.role, 'member');
+      assert.equal(account.allowed, true); assert.equal(account.authProvider, 'local');
+    }
+    const status = (await call('/api/auth/status')).data;
+    assert.equal(status.setupRequired, false); assert.equal(status.registration, 'open');
   });
-  await check('pending accounts and forged identity headers cannot access private storage or AI', async () => {
-    await call('/api/workspace', alice, undefined, { status: 403 });
-    await call('/api/ai/status', bob, undefined, { status: 403 });
-    const forged = await call('/api/account', null, undefined, { headers: { 'oai-authenticated-user-id': admin.subject, 'oai-authenticated-user-email': admin.email } });
+  await check('anonymous callers and forged identity headers cannot access private storage or AI', async () => {
+    const headers = { 'oai-authenticated-user-id': admin.subject, 'oai-authenticated-user-email': admin.email };
+    await call('/api/workspace', null, undefined, { headers, status: 401 });
+    await call('/api/ai/status', null, undefined, { headers, status: 401 });
+    const forged = await call('/api/account', null, undefined, { headers });
     assert.equal(forged.data.authenticated, false);
   });
-  await check('admin approval enables independent members without sharing admin privileges', async () => {
+  await check('new members start with empty private spaces and cannot administer other accounts', async () => {
     for (const user of [alice, bob]) {
-      await call('/api/admin/members', admin, { subject: user.subject, status: 'member' }, { method: 'PATCH' });
-      assert.equal((await call('/api/account', user)).data.allowed, true); user.role = 'member'; user.allowed = true;
+      const saved = (await call('/api/workspace', user)).data;
+      assert.equal(saved.revision, 0); assert.deepEqual(saved.workspace.documents, []);
+      assert.deepEqual(saved.workspace.templates, []); assert.equal(saved.workspace.currentId, null);
+      assert.deepEqual((await call('/api/library', user)).data, { revision: 0, collections: [], placements: [] });
+      assert.deepEqual((await call('/api/collab/rooms', user)).data.rooms, []);
+      await call('/api/admin/members', user, undefined, { status: 403 });
     }
-    await savePrivate(); await call('/api/admin/members', alice, undefined, { status: 403 });
   });
   const a = workspace('UAT 作者甲 · 私有流程图'), b = workspace('UAT 作者乙 · 私有思维导图', 'mind');
   await check('private flowchart and mindmap save/readback remain isolated by account', async () => {

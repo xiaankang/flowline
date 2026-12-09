@@ -9,7 +9,7 @@ export function safeReturnTo(value, origin) {
 }
 
 export function installAuthPage({ document, window, fetch: request = globalThis.fetch }) {
-  const ids = ['card', 'kicker', 'title', 'description', 'error', 'notice', 'form', 'submit', 'switch', 'actions', 'continue', 'login', 'retry', 'progress'];
+  const ids = ['card', 'kicker', 'title', 'description', 'error', 'notice', 'toast', 'back', 'form', 'submit', 'switch', 'actions', 'continue', 'login', 'retry', 'progress'];
   const el = Object.fromEntries(ids.map(id => [id, document.getElementById(`auth-${id}`)]));
   const fieldNames = ['token', 'name', 'email', 'currentPassword', 'password', 'confirmPassword'];
   const fields = Object.fromEntries(fieldNames.map(name => [name, document.getElementById(`auth-${name}`)]));
@@ -18,6 +18,7 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
   const modes = new Set(['login', 'register', 'password', 'logout']);
   let mode = modes.has(params.get('mode')) ? params.get('mode') : 'login';
   let status = null, account = null, busy = false, generation = 0;
+  let logoutNoticePending = params.get('notice') === 'logged-out';
   const loginPath = notice => {
     const query = new URLSearchParams();
     if (returnTo !== '/') query.set('return_to', returnTo);
@@ -32,6 +33,17 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
     logout: ['账号安全', '确认退出登录', '退出不会删除已保存的文件，也不会退出其他设备。'],
   };
   function message(key, text) { el[key].textContent = text || ''; el[key].hidden = !text; }
+  function consumeLogoutNotice() {
+    if (!logoutNoticePending) return;
+    logoutNoticePending = false;
+    params.delete('notice');
+    const query = new URLSearchParams();
+    if (mode !== 'login') query.set('mode', mode);
+    if (returnTo !== '/') query.set('return_to', returnTo);
+    window.history?.replaceState(null, '', '/auth' + (query.size ? '?' + query : ''));
+    message('toast', '已退出登录');
+    window.setTimeout(() => message('toast', ''), 2000);
+  }
   function showFields(names) {
     for (const name of fieldNames) {
       const visible = names.includes(name);
@@ -54,12 +66,12 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
     const [kicker, heading, description] = title[mode];
     el.kicker.textContent = kicker; el.title.textContent = heading; el.description.textContent = description;
     document.title = `${heading} · Flowline 流线`;
+    el.back.hidden = !(account?.authenticated ?? status?.authenticated);
     el.form.hidden = false; el.actions.hidden = true; el.retry.hidden = true;
     el.switch.hidden = !['login', 'register'].includes(mode) || !status?.registrationOpen;
     document.getElementById('switch-description').textContent = mode === 'login' ? '还没有账号？' : '已经有账号？';
     document.getElementById('switch-button').textContent = mode === 'login' ? '注册账号' : '登录账号';
     document.getElementById('setup-help').hidden = mode !== 'setup';
-    document.getElementById('registration-note').hidden = mode !== 'register';
     document.getElementById('password-help').hidden = mode === 'login';
     document.getElementById('password-label').textContent = mode === 'password' ? '新密码' : '密码';
     fields.password.autocomplete = mode === 'login' ? 'current-password' : 'new-password';
@@ -80,7 +92,7 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
       const response = await request(path, { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', mode: 'same-origin', redirect: 'error', cache: 'no-store', headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), signal: controller.signal });
       let data;
       try { data = await response.json(); } catch { throw new Error('账号服务暂时没有返回有效结果，请稍后再试。'); }
-      if (!response.ok) throw new Error(typeof data?.error?.message === 'string' ? data.error.message.slice(0, 300) : '操作未完成，请稍后重试。');
+      if (!response.ok) throw Object.assign(new Error(typeof data?.error?.message === 'string' ? data.error.message.slice(0, 300) : '操作未完成，请稍后重试。'), { status: response.status, code: data?.error?.code });
       return data;
     } catch (error) {
       if (error.name === 'AbortError') throw new Error('请求超时，操作可能已经完成。请重试登录，或刷新页面确认账号状态。');
@@ -100,7 +112,9 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
   async function initialize() {
     const ticket = ++generation;
     message('error', ''); message('notice', ''); setBusy(true, '正在确认账号状态…');
-    el.form.hidden = true; el.retry.hidden = true;
+    account = null; el.back.hidden = true;
+    el.form.hidden = true; el.actions.hidden = true; el.retry.hidden = true;
+    consumeLogoutNotice();
     try {
       const nextStatus = await api('/api/auth/status');
       if (ticket !== generation) return;
@@ -121,14 +135,10 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
         }
       }
       render();
-      if (mode === 'login' && params.get('notice') === 'logged-out') {
-        message('notice', '已退出登录。');
-        window.history?.replaceState(null, '', loginPath());
-      }
     } catch (error) {
       if (ticket !== generation) return;
       el.title.textContent = '暂时无法连接账号服务';
-      el.description.textContent = '重新连接后即可继续，本浏览器的文件不受影响。';
+      el.description.textContent = '重新连接账号服务后，即可继续登录或注册。';
       message('error', error.message); el.retry.hidden = false;
     } finally { if (ticket === generation) setBusy(false); }
   }
@@ -147,11 +157,19 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
     try {
       const result = await api(`/api/auth/${mode}`, body);
       if (result?.ok !== true) throw new Error('账号服务没有确认操作完成，请刷新后检查登录状态。');
-      if (mode === 'register') success('注册成功，等待管理员批准', '申请已自动提交。批准后即可保存作品到账号、使用 AI 和协作。等待期间可以先试用绘图。', { continueLabel: returnTo.includes('collab=') ? '返回分享的作品' : '先进入工作台' });
-      else if (mode === 'password') success('密码已更新', '其他设备的登录已失效，当前设备可以继续使用。');
+      if (mode === 'password') success('密码已更新', '其他设备的登录已失效，当前设备可以继续使用。');
       else if (mode === 'logout') window.location.replace(loginPath('logged-out'));
       else window.location.assign(returnTo);
-    } catch (error) { message('error', error.message); el.error.focus?.(); }
+    } catch (error) {
+      if (mode === 'password' && ((error.status === 401 && error.code === 'unauthorized') || (error.status === 409 && error.code === 'account_changed'))) {
+        const email = account?.email;
+        account = null; status = { ...status, authenticated: false }; mode = 'login';
+        fields.currentPassword.value = ''; fields.password.value = ''; fields.confirmPassword.value = '';
+        if (email) fields.email.value = email;
+        render(); window.history?.replaceState(null, '', loginPath());
+        message('notice', '登录状态已变化，请重新登录。'); fields.email.focus();
+      } else { message('error', error.message); el.error.focus?.(); }
+    }
     finally { setBusy(false); }
   }
   el.form.addEventListener('submit', submit);

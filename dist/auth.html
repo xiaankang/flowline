@@ -11,8 +11,8 @@
 </head>
 <body>
   <header class="auth-header">
-    <a class="brand" href="/" aria-label="返回 Flowline 工作台"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 9h14v14H9z" fill="none" stroke="currentColor" stroke-width="2.5"/><rect x="3" y="3" width="11" height="11" rx="3" fill="currentColor"/><rect x="18" y="18" width="11" height="11" rx="3" fill="currentColor"/></svg><strong>Flowline<span>流线</span></strong></a>
-    <a class="back-link" href="/">返回工作台 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 10h12m-5-5 5 5-5 5"/></svg></a>
+    <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M9 9h14v14H9z" fill="none" stroke="currentColor" stroke-width="2.5"/><rect x="3" y="3" width="11" height="11" rx="3" fill="currentColor"/><rect x="18" y="18" width="11" height="11" rx="3" fill="currentColor"/></svg><strong>Flowline<span>流线</span></strong></div>
+    <a class="back-link" id="auth-back" href="/" hidden>返回工作台 <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M4 10h12m-5-5 5 5-5 5"/></svg></a>
   </header>
   <main class="auth-layout">
     <section class="auth-card" aria-labelledby="auth-title" aria-busy="true" id="auth-card">
@@ -27,14 +27,12 @@
         <label class="field" data-field="currentPassword" hidden>当前密码<input id="auth-currentPassword" name="currentPassword" type="password" autocomplete="current-password" maxlength="128"></label>
         <label class="field" data-field="password" hidden><span id="password-label">密码</span><span class="password-wrap"><input id="auth-password" name="password" type="password" autocomplete="current-password" maxlength="128" aria-describedby="password-help"><button id="password-visibility" class="password-visibility" type="button" aria-label="显示密码" aria-pressed="false">显示</button></span><small id="password-help">至少 12 个字符，建议使用不重复的长密码。</small></label>
         <label class="field" data-field="confirmPassword" hidden>确认密码<input id="auth-confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" maxlength="128"></label>
-        <p class="registration-note" id="registration-note" hidden>此站点需管理员批准注册申请。批准后即可使用账号存储、AI 和协作。</p>
         <button class="primary-button" id="auth-submit" type="submit">登录</button>
       </form>
       <div class="auth-switch" id="auth-switch" hidden><span id="switch-description">还没有账号？</span><button type="button" id="switch-button">注册账号</button></div>
       <div class="auth-actions" id="auth-actions" hidden><a class="primary-button" id="auth-continue" href="/">进入工作台</a><a class="secondary-link" id="auth-login" href="/auth" hidden>重新登录</a></div>
       <button class="retry-button" type="button" id="auth-retry" hidden>重新连接账号服务</button>
       <p class="auth-progress" id="auth-progress" role="status" aria-live="polite"></p>
-      <p class="auth-footer">无需登录，也可以<a href="/">在本浏览器绘图</a>。</p>
       <noscript><p class="auth-notice error">登录需要启用 JavaScript。请启用后刷新页面。</p></noscript>
     </section>
     <aside class="auth-intro" aria-labelledby="intro-heading">
@@ -76,6 +74,7 @@
     </aside>
   </main>
   <footer class="page-footer">独立账号，私有作品，按需分享。</footer>
+  <div class="auth-toast" id="auth-toast" role="status" aria-live="polite" aria-atomic="true" hidden></div>
   <script type="module" src="/auth.js"></script>
 </body>
 </html>

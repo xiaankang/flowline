@@ -118,8 +118,10 @@ test('local HTTP boundary rejects spoofed identities, foreign hosts/origins and 
 
 test('real sessions preserve account isolation, save CAS, collaborative access and persistence after restart', async t => {
   const s = await fixture(t), admin = await s.enroll('admin', true), alice = await s.enroll('alice'), bob = await s.enroll('bob');
-  await s.call('/api/workspace', alice, undefined, { status: 403 });
-  for (const user of [alice, bob]) await s.call('/api/admin/members', admin, { subject: user.subject, status: 'member' }, { method: 'PATCH' });
+  for (const user of [alice, bob]) {
+    assert.equal(user.allowed, true);
+    assert.deepEqual((await s.call('/api/workspace', user)).data.workspace.documents, []);
+  }
   await s.call('/api/admin/members', alice, undefined, { status: 403 });
   const a = workspace('Alice private'), b = workspace('Bob private');
   await s.call('/api/workspace', alice, { expectedRevision: 0, workspace: a }, { method: 'PUT' });
@@ -171,4 +173,33 @@ test('real sessions preserve account isolation, save CAS, collaborative access a
   await s.call('/api/admin/members', admin, { subject: bob.subject, status: 'blocked' }, { method: 'PATCH' });
   await s.call(base, bob, undefined, { status: 403 });
   await s.call('/api/ai/status', bob, undefined, { status: 403 });
+});
+
+test('workspace entry requires a session and retains private or collaboration destinations across login', async t => {
+  const s = await fixture(t);
+  for (const route of ['/', '/?doc=private-test', '/?collab=shared-test', '/index.html?doc=private-test', '/INDEX.html?collab=shared-test']) {
+    const result = await s.call(route, null, undefined, { status: 302 });
+    const target = new URL(result.headers.get('location'), origin);
+    assert.equal(target.pathname, '/auth');
+    assert.equal(target.searchParams.get('return_to'), '/' + new URL(route, origin).search);
+    assert.equal(result.data, '');
+    assert.equal(result.headers.get('cache-control'), 'no-store');
+  }
+  await s.call('/', null, undefined, { method: 'HEAD', status: 302 });
+  await s.call('/', null, undefined, { headers: { Cookie: 'flowline_session=fake', 'oai-authenticated-user-id': 'owner' }, status: 302 });
+  assert.match((await s.call('/auth')).data, /auth.js/);
+  assert.match((await s.call('/auth.html')).data, /auth.js/);
+  await s.call('/auth.css');
+  const admin = await s.enroll('admin', true);
+  assert.match((await s.call('/?doc=private-test', admin)).data, /app.js/);
+  await s.call('/index.html', admin, undefined, { method: 'HEAD' });
+  await s.call('/api/auth/logout', admin, {});
+  await s.call('/?doc=private-test', admin, undefined, { status: 302 });
+  const expired = await s.enroll('expired');
+  s.db.sqlite.prepare('UPDATE flowline_auth_sessions SET expires_at=? WHERE subject=?').run(Date.now() - 1, expired.subject);
+  assert.equal((await s.call('/api/auth/status', expired)).data.authenticated, false);
+  for (const route of ['/?doc=private-test', '/index.html?collab=shared-test']) {
+    const result = await s.call(route, expired, undefined, { status: 302 });
+    assert.equal(new URL(result.headers.get('location'), origin).searchParams.get('return_to'), '/' + new URL(route, origin).search);
+  }
 });

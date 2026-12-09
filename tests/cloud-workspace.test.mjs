@@ -17,10 +17,10 @@ function workspace(label = '初稿') {
 function edited(original, label) { const next = copy(original); next.documents[0].nodes[0].label = label; return next; }
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
 function harness(t, options = {}) {
-  const calls = [], queue = [], statuses = [], identities = [];
+  const calls = [], queue = [], statuses = [], identities = [], recoveries = [];
   const cloud = createCloudWorkspace({
     debounceMs: 500, timeoutMs: 20000, autoRetryDelays: [], ...options,
-    onStatus: (state, message) => statuses.push({ state, message }), onIdentityLost: error => identities.push(error),
+    onStatus: (state, message) => statuses.push({ state, message }), onIdentityLost: (error, recovery) => { identities.push(error); recoveries.push(recovery); },
     fetchImpl: async (url, init) => {
       const call = { url, ...init, payload: init.body ? JSON.parse(init.body) : null }; calls.push(call);
       assert.ok(queue.length, 'No unsolicited network requests');
@@ -30,7 +30,7 @@ function harness(t, options = {}) {
   t.after(() => cloud.reset());
   const ack = call => response({ workspace: call.payload.workspace, revision: call.payload.expectedRevision + 1 });
   const load = async (value = workspace(), revision = 0, identity = account('a')) => { queue.push(response({ workspace: value, revision })); await cloud.load(identity); return value; };
-  return { cloud, calls, queue, statuses, identities, ack, load };
+  return { cloud, calls, queue, statuses, identities, recoveries, ack, load };
 }
 
 test('workspace validation permits empty data and checks document/template structure without storage', () => {
@@ -594,3 +594,19 @@ for (const [status, code] of [[401, 'unauthorized'], [403, 'access_denied'], [40
     assert.throws(() => h.cloud.enqueue(workspace()), { code: 'workspace_not_loaded' });
   });
 }
+
+test('identity loss hands the latest dirty workspace to the host before clearing memory even when durable backup fails', async t => {
+  const h = harness(t, {draftStore:{read:()=>null,write:()=>{throw new Error('quota');},remove:()=>{}}});
+  const initial = await h.load(), latest = edited(initial, '必须先备份的私人修改'); h.cloud.enqueue(latest);
+  assert.equal(h.cloud.getSaveState().backupAvailable, false);
+  h.queue.push(response({error:{code:'unauthorized'}},401)); await assert.rejects(h.cloud.flush());
+  assert.equal(h.cloud.getSnapshot(), null); assert.equal(h.cloud.hasPending(), false);
+  assert.equal(h.recoveries.length, 1); assert.equal(h.recoveries[0].subject, account('a').subject);
+  assert.equal(h.recoveries[0].hasPending, true); assert.deepEqual(h.recoveries[0].workspace, latest);
+  latest.documents[0].nodes[0].label='外部变更'; assert.equal(h.recoveries[0].workspace.documents[0].nodes[0].label,'必须先备份的私人修改');
+});
+
+test('clean identity loss does not create an unnecessary recovery backup', async t => {
+  const h = harness(t); await h.load(); h.queue.push(response({error:{code:'unauthorized'}},401));
+  await assert.rejects(h.cloud.refresh()); assert.equal(h.recoveries[0].hasPending, false); assert.equal(h.recoveries[0].workspace, null);
+});

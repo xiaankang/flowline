@@ -93,6 +93,11 @@ export async function createFlowlineServer({ env = process.env } = {}) {
         }
         response ||= json({ error: { code: 'not_found', message: '接口不存在' } }, 404);
       } else if (!['GET', 'HEAD'].includes(req.method)) response = new Response(null, { status: 405, headers: { Allow: 'GET, HEAD' } });
+      else if (['/', '/index.html'].includes(url.pathname.toLowerCase()) && !await auth.authenticate(new Request(url, { headers: { Cookie: req.headers.cookie || '' } }))) {
+        const destination = new URL('/auth', origin);
+        destination.searchParams.set('return_to', '/' + url.search);
+        response = new Response(null, { status: 302, headers: { Location: destination.pathname + destination.search } });
+      }
       else {
         const asset = url.pathname === '/' ? '/index.html' : url.pathname === '/auth' ? '/auth.html' : url.pathname;
         if (!/^\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(asset) || !mime[path.extname(asset)]) response = new Response('Not found', { status: 404 });

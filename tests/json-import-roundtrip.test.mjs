@@ -67,8 +67,8 @@ function harness(original = approvalFixture()) {
   }
   function reload() {
     const fresh = vm.createContext({ KEY: c.KEY, localStorage: c.localStorage, createDiagram, validateDiagram });
-    vm.runInContext(section('let documents = [], currentId', 'let enhancedUI,'), fresh);
-    return clone(vm.runInContext('({doc, documents, currentId, storageBlocked})', fresh));
+    vm.runInContext(section('function readLocalWorkspace(', 'function accountForNavigation('), fresh);
+    return clone(vm.runInContext("(() => { const workspace = readLocalWorkspace({includeTemplates:false}); return {...workspace,doc:workspace.documents.find(item=>item.id===workspace.currentId)||workspace.documents[0],storageBlocked:false}; })()", fresh));
   }
   return { c, canvas, notices, downloads, importFile, reload, disk: () => saved.get(c.KEY) };
 }

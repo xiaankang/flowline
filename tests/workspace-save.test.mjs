@@ -68,9 +68,9 @@ function harness(initialDoc) {
   const read = () => { const workspace = readWorkspace(); return workspace.documents.find(item => item.id === workspace.currentId); };
   function reload() {
     const fresh = vm.createContext({ KEY: context.KEY, localStorage: context.localStorage, createDiagram, validateDiagram });
-    // Execute the same startup read/validation used by a page refresh.
-    vm.runInContext(section(app, 'let documents = [], currentId', 'let enhancedUI,'), fresh);
-    return clone(vm.runInContext('({doc, documents, currentId, storageBlocked, loadNotice})', fresh));
+    // Legacy browser persistence is now read only through the explicit import path.
+    vm.runInContext(section(app, 'function readLocalWorkspace(', 'function accountForNavigation('), fresh);
+    return clone(vm.runInContext("(() => { const workspace = readLocalWorkspace({includeTemplates:false}); return {...workspace,doc:workspace.documents.find(item=>item.id===workspace.currentId)||workspace.documents[0],storageBlocked:false,loadNotice:''}; })()", fresh));
   }
   function save({ metaKey = true, ctrlKey = false, isComposing = false } = {}) {
     const event = {

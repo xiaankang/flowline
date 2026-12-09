@@ -1,6 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { copyFile, mkdir, mkdtemp, readdir, rm, readFile } from 'node:fs/promises';
+import { DatabaseSync } from 'node:sqlite';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createAuth } from '../server/auth.mjs';
 import { openDatabase } from '../server/sqlite.mjs';
 
@@ -36,7 +41,7 @@ const login = (state, email = OWNER.email, password = PASSWORD) => state.call('/
 test('local setup requires its private token, never trusts Sites headers, and cannot be repeated', async t => {
   const s = fixture(t), spoof = { 'oai-authenticated-user-id': 'admin', 'oai-authenticated-user-email': OWNER.email, 'oai-authenticated-user-full-name': encodeURIComponent(OWNER.name) };
   const status = await result(await s.call('/api/auth/status', { headers: spoof }));
-  assert.deepEqual(status.body, { authProvider: 'local', setupRequired: true, registrationOpen: false, registration: 'approval', authenticated: false });
+  assert.deepEqual(status.body, { authProvider: 'local', setupRequired: true, registrationOpen: false, registration: 'open', authenticated: false });
   assert.equal(await s.identity(undefined, spoof), null);
   await result(await s.call('/api/auth/register', { body: { name: 'first', email: 'first@example.test', password: PASSWORD } }), 409, 'setup_required');
   await result(await s.call('/api/auth/setup', { body: { ...OWNER, token: 'wrong' } }), 403, 'invalid_setup_token');
@@ -72,10 +77,19 @@ test('concurrent initialization and duplicate signup are atomic, with no orphan 
   assert.equal(s.db.sqlite.prepare('SELECT COUNT(*) n FROM flowline_auth_sessions').get().n, 2);
 });
 
-test('registration creates separate pending identities, unique salts, and no privilege from caller data', async t => {
-  const s = fixture(t); await setup(s);
+test('registration immediately creates separate members without copying private workspaces or granting admin privileges', async t => {
+  const s = fixture(t), owner = await setup(s);
+  const ownerWorkspace = JSON.stringify({ documents: [{ id: 'owner-private', name: '管理员已有作品' }] });
+  s.db.sqlite.prepare('INSERT INTO flowline_workspaces(subject,payload,revision,updated_at,write_token) VALUES(?,?,?,?,?)').run(owner.body.account.subject, ownerWorkspace, 1, s.now(), 'owner-write');
   const alice = await register(s), bob = await register(s, 'Bob');
-  assert.equal(alice.body.account.role, 'pending'); assert.equal(alice.body.account.allowed, false);
+  for (const user of [alice, bob]) {
+    assert.equal(user.body.account.role, 'member'); assert.equal(user.body.account.allowed, true);
+    assert.equal(s.db.sqlite.prepare('SELECT status FROM flowline_members WHERE subject=?').get(user.body.account.subject).status, 'member');
+    for (const table of ['flowline_workspaces', 'flowline_workspace_state', 'flowline_workspace_documents', 'flowline_library_state', 'flowline_library_collections']) {
+      assert.equal(s.db.sqlite.prepare(`SELECT COUNT(*) n FROM ${table} WHERE subject=?`).get(user.body.account.subject).n, 0);
+    }
+  }
+  assert.equal(s.db.sqlite.prepare('SELECT payload FROM flowline_workspaces WHERE subject=?').get(owner.body.account.subject).payload, ownerWorkspace);
   assert.notEqual(alice.body.account.subject, bob.body.account.subject);
   const a = await s.identity(alice.cookie, { 'oai-authenticated-user-id': 'owner', 'oai-authenticated-user-email': OWNER.email });
   assert.equal(a.email, 'alice@example.test'); assert.equal(a.owner, false);
@@ -86,6 +100,85 @@ test('registration creates separate pending identities, unique salts, and no pri
     await result(await s.call('/api/auth/register', { body: { name: 'Eve', email: 'eve@example.test', password: PASSWORD, ...extra } }), 400, 'invalid_request');
   }
   assert.equal(s.db.sqlite.prepare('SELECT COUNT(*) n FROM flowline_auth_users').get().n, 3);
+  const returning = await login(s, 'alice@example.test');
+  assert.equal(returning.body.account.role, 'member'); assert.equal(returning.body.account.allowed, true);
+});
+
+test('login does not lift account suspension or change an administrator role', async t => {
+  const s = fixture(t); await setup(s);
+  const alice = await register(s);
+  s.db.sqlite.prepare("UPDATE flowline_members SET status='blocked' WHERE subject=?").run(alice.body.account.subject);
+  const blocked = await login(s, 'alice@example.test');
+  assert.equal(blocked.body.account.role, 'blocked'); assert.equal(blocked.body.account.allowed, false);
+  assert.equal((await login(s)).body.account.role, 'owner');
+  assert.equal(s.db.sqlite.prepare('SELECT status FROM flowline_members WHERE subject=?').get(alice.body.account.subject).status, 'blocked');
+});
+
+const registrationMigration = '0009_local_registration_access.sql';
+const migrationSource = fileURLToPath(new URL('../drizzle/', import.meta.url));
+async function previousRegistrationDatabase(t) {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'flowline-registration-'));
+  const migrationsDir = path.join(directory, 'migrations'), filename = path.join(directory, 'flowline.sqlite');
+  await mkdir(migrationsDir);
+  for (const name of await readdir(migrationSource)) {
+    if (/^\d{4}_[a-z0-9_-]+\.sql$/.test(name) && name < registrationMigration) await copyFile(path.join(migrationSource, name), path.join(migrationsDir, name));
+  }
+  const state = { filename, migrationsDir, db: openDatabase(filename, { migrationsDir }) };
+  t.after(async () => { await state.db.close(); await rm(directory, { recursive: true, force: true }); });
+  const rows = [
+    ['local-pending', 'user', 'pending'], ['local-pending-two', 'user', 'pending'],
+    ['local-blocked', 'user', 'blocked'], ['local-member', 'user', 'member'],
+    ['local-admin', 'admin', 'pending'], ['external-pending', null, 'pending'], ['external-blocked', null, 'blocked'],
+  ];
+  for (const [subject, role, status] of rows) {
+    if (role) state.db.sqlite.prepare('INSERT INTO flowline_auth_users VALUES(?,?,?,?,?,?,?)').run(subject, `${subject}@example.test`, subject, 'fixture-unused-hash', role, 10, 20);
+    state.db.sqlite.prepare('INSERT INTO flowline_members VALUES(?,?,?,?,?,?,?,?)').run(subject, subject, `${subject}@example.test`, status, 'preserved request message', 10, 20, `request-${subject}`);
+    const payload = JSON.stringify({ id: `${subject}-diagram`, name: `${subject} private work`, nodes: [{ id: 'one', label: '原有作品内容' }] });
+    state.db.sqlite.prepare('INSERT INTO flowline_workspaces VALUES(?,?,?,?,?)').run(subject, payload, 3, 30, `write-${subject}`);
+    state.db.sqlite.prepare('INSERT INTO flowline_workspace_state VALUES(?,?,?,?,?,?)').run(subject, 4, '[]', `${subject}-diagram`, JSON.stringify([`${subject}-diagram`]), 40);
+    state.db.sqlite.prepare('INSERT INTO flowline_workspace_documents VALUES(?,?,?,?,?)').run(subject, `${subject}-diagram`, payload, Buffer.byteLength(payload), 40);
+    state.db.sqlite.prepare('INSERT INTO flowline_library_state VALUES(?,?,?)').run(subject, 2, 40);
+    state.db.sqlite.prepare('INSERT INTO flowline_library_collections VALUES(?,?,?,?,?)').run(subject, 'folder', '已有作品集', 30, 40);
+    state.db.sqlite.prepare('INSERT INTO flowline_library_placements VALUES(?,?,?,?)').run(subject, 'private', `${subject}-diagram`, 'folder');
+    if (role) state.db.sqlite.prepare('INSERT INTO flowline_auth_sessions VALUES(?,?,?,?)').run(digest(subject), subject, 10, 3_000_000_000_000);
+  }
+  state.db.sqlite.prepare('INSERT INTO flowline_collab_rooms(id,owner_subject,name,state,revision,created_at,updated_at,write_token) VALUES(?,?,?,?,?,?,?,?)').run('existing-room', 'local-member', '原有协作作品', new Uint8Array([1, 2, 3]), 4, 10, 40, 'existing-room-write');
+  state.db.sqlite.prepare('INSERT INTO flowline_collab_members VALUES(?,?,?,?)').run('existing-room', 'local-blocked', 'editor', 30);
+  return state;
+}
+function dataSnapshot(db) {
+  const tables = db.sqlite.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name!='flowline_schema_migrations' ORDER BY name").all();
+  return Object.fromEntries(tables.map(({ name }) => [name, db.sqlite.prepare(`SELECT * FROM "${name}" ORDER BY rowid`).all().map(row => ({ ...row }))]));
+}
+
+test('existing pending local users upgrade atomically once while blocked, admin, external accounts and all content remain unchanged', async t => {
+  const s = await previousRegistrationDatabase(t), before = dataSnapshot(s.db);
+  const previousJournal = s.db.sqlite.prepare('SELECT * FROM flowline_schema_migrations ORDER BY name').all();
+  await s.db.close(); s.db = openDatabase(s.filename);
+  const expected = { ...before, flowline_members: before.flowline_members.map(row => row.subject.startsWith('local-pending') ? { ...row, status: 'member' } : row) };
+  assert.deepEqual(dataSnapshot(s.db), expected);
+  const journal = s.db.sqlite.prepare('SELECT * FROM flowline_schema_migrations ORDER BY name').all();
+  assert.deepEqual(journal.slice(0, -1), previousJournal); assert.equal(journal.at(-1).name, registrationMigration);
+  // The SQL itself is repeatable, and a normal reopen must not apply it again.
+  s.db.sqlite.exec(await readFile(path.join(migrationSource, registrationMigration), 'utf8'));
+  assert.deepEqual(dataSnapshot(s.db), expected);
+  await s.db.close(); s.db = openDatabase(s.filename);
+  assert.deepEqual(dataSnapshot(s.db), expected);
+  assert.deepEqual(s.db.sqlite.prepare('SELECT * FROM flowline_schema_migrations ORDER BY name').all(), journal);
+});
+
+test('a failed historical access upgrade leaves membership and migration journal unchanged and can retry', async t => {
+  const s = await previousRegistrationDatabase(t), before = dataSnapshot(s.db);
+  s.db.sqlite.exec("CREATE TRIGGER fixture_block_registration_upgrade BEFORE UPDATE OF status ON flowline_members WHEN NEW.subject='local-pending-two' BEGIN SELECT RAISE(ABORT, 'fixture upgrade interrupted'); END");
+  await s.db.close();
+  assert.throws(() => openDatabase(s.filename), /fixture upgrade interrupted/);
+  const raw = new DatabaseSync(s.filename);
+  assert.deepEqual(dataSnapshot({ sqlite: raw }), before);
+  assert.equal(raw.prepare('SELECT COUNT(*) n FROM flowline_schema_migrations WHERE name=?').get(registrationMigration).n, 0);
+  raw.exec('DROP TRIGGER fixture_block_registration_upgrade'); raw.close();
+  s.db = openDatabase(s.filename);
+  assert.equal(s.db.sqlite.prepare("SELECT COUNT(*) n FROM flowline_members WHERE subject LIKE 'local-pending%' AND status='member'").get().n, 2);
+  assert.equal(s.db.sqlite.prepare('SELECT COUNT(*) n FROM flowline_schema_migrations WHERE name=?').get(registrationMigration).n, 1);
 });
 
 test('CSRF, methods, query parameters and bounded request parsing fail before mutations', async t => {
@@ -179,6 +272,9 @@ test('failed enrollment transaction rolls back credentials, membership, and sess
   for (const table of ['flowline_auth_users', 'flowline_members', 'flowline_auth_sessions']) assert.equal(s.db.sqlite.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n, 0);
   s.db.sqlite.exec('DROP TRIGGER fixture_reject_session');
   await setup(s);
+  s.db.sqlite.exec("CREATE TRIGGER fixture_reject_session BEFORE INSERT ON flowline_auth_sessions BEGIN SELECT RAISE(ABORT, 'PRIVATE_STORAGE_FAILURE'); END");
+  await result(await s.call('/api/auth/register', { body: { name: 'Alice', email: 'alice@example.test', password: PASSWORD } }), 503, 'auth_unavailable');
+  for (const table of ['flowline_auth_users', 'flowline_members', 'flowline_auth_sessions']) assert.equal(s.db.sqlite.prepare(`SELECT COUNT(*) n FROM ${table}`).get().n, 1);
 });
 
 test('an exhausted global login budget rejects changing emails without growing quota keys', async t => {

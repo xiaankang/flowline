@@ -37,7 +37,7 @@ const TEMPLATE_KEY = 'flowline.templates.v1';
 let dashboardUI, dashboardLibrary, homeVisible = true, dashboardEpoch = 0, dashboardNavigation = false, routing = false, pendingRoute = false;
 let dashboardData = { rooms: [], collections: [], placements: [], loading: false, error: '', notice: '' };
 let acceptedRoute = location.pathname + location.search + location.hash, dashboardReady = false, newCollectionTarget = null;
-let activeRoom = null, roomBaseline = null, privateDocId = null, collab, collabUI, roomRecovery = null, lostRoomRecovery = null, receivingRoom = false;
+let activeRoom = null, roomOpening = null, roomBaseline = null, privateDocId = null, collab, collabUI, roomRecovery = null, lostRoomRecovery = null, expiredAccountRecovery = null, receivingRoom = false;
 let cloudLocalError=null;
 let account = null, workspaceMode = 'local', cloudTemplates = [], accountUI, workspaceLocked = true, identityTask = null, identityOptions = null;
 const cloud = createCloudWorkspace({
@@ -46,31 +46,25 @@ const cloud = createCloudWorkspace({
     if(workspaceMode!=='cloud'||activeRoom)return;
     renderCloudSaveStatus(state,message,detail);accountUI?.update();
   },
-  onIdentityLost() {setWorkspaceLock(true);queueMicrotask(()=>refreshAccount().catch(()=>{}));}
+  onIdentityLost(error,recovery) {
+    if(recovery?.hasPending&&recovery.subject===account?.subject)expiredAccountRecovery={subject:recovery.subject,workspace:clone(recovery.workspace),diagram:null,downloaded:false};
+    setWorkspaceLock(true);queueMicrotask(()=>refreshAccount().catch(()=>{}));
+  }
 });
 function setWorkspaceLock(locked, message='正在确认账号和读取空间…') {
   if(!locked&&workspaceMode==='cloud'&&!activeRoom&&cloud.getSaveState().conflict)return showCloudConflict();
   workspaceLocked=locked;document.title=locked?'Flowline 流线':`${doc.name} · Flowline 流线`;document.body.classList.toggle('workspace-locked',locked);$('#app').inert=locked;$('#modal').inert=locked;
-  let overlay=$('#workspace-lock');if(!overlay){overlay=document.createElement('div');overlay.id='workspace-lock';overlay.setAttribute('role','status');document.body.append(overlay);}
+  let overlay=$('#workspace-lock');if(!overlay){overlay=document.createElement('dialog');overlay.id='workspace-lock';overlay.setAttribute('aria-label','账号与作品加载状态');overlay.addEventListener('cancel',event=>event.preventDefault());document.body.append(overlay);}
   overlay.replaceChildren();overlay.hidden=!locked;
   const text=document.createElement('p');text.textContent=message;overlay.append(text);
+  if(locked&&!overlay.open)overlay.showModal();else if(!locked&&overlay.open)overlay.close();
 }
 setWorkspaceLock(true);
 
 const inputColor = value => value.length===4 ? '#' + [...value.slice(1)].map(c=>c+c).join('') : value.slice(0,7);
 const coord = value => Math.min(100000, Math.max(-100000, value));
-let documents = [], currentId, storageBlocked = false, clipboard = null, toastTimer, loadNotice = '';
-try {
-  const raw = localStorage.getItem(KEY);
-  if (raw) {
-    const data = JSON.parse(raw);
-    if (!Array.isArray(data.documents) || data.documents.length > 200) throw new Error('无效的工作台文件');
-    documents = data.documents.map(validateDiagram);
-    if (new Set(documents.map(d=>d.id)).size !== documents.length) throw new Error('文件编号重复');
-    currentId = data.currentId;
-  }
-} catch { storageBlocked = true; loadNotice = '本地存储读取失败，原数据已保留。请导出新内容备份，或在其他浏览器继续。'; }
-if (!documents.some(d=>d.id===currentId)) currentId = documents[0]?.id || null;
+// Browser files are legacy import sources, never the initial account workspace.
+let documents = [], currentId = null, storageBlocked = false, clipboard = null, toastTimer, loadNotice = '';
 // The hidden canvas has an ephemeral document; visiting home never creates a file.
 let doc = documents.find(d=>d.id===currentId) || createDiagram('blank');
 let enhancedUI, templateUI, aiUI, modelSettingsUI, workspaceLibraryUI, outlineUI, navigationUI, collabLibraryUI;
@@ -488,8 +482,9 @@ async function showDashboard(view='recent',{replace=false,skipFlush=false}={}) {
   finally{dashboardNavigation=false;}
 }
 async function routeDashboard({initial=false}={}) {
+  if(workspaceLocked||!account?.authenticated||!account.allowed)return false;
   if(routing){pendingRoute=location.href;return;}
-  const target=new URL(location.href),previous=acceptedRoute;routing=true;
+  const target=new URL(location.href),previous=acceptedRoute,scope=dashboardScope();routing=true;
   try{
     const room=target.searchParams.get('collab'),id=target.searchParams.get('doc');
     if(!room&&id&&!documents.some(item=>item.id===id))throw new Error('作品不存在或不在当前空间，请从作品工作台选择');
@@ -502,10 +497,11 @@ async function routeDashboard({initial=false}={}) {
       await switchDoc(id);enterEditor();
     }else await showDashboard('recent',{replace:true,skipFlush:true});
   }catch(error){
+    if(scope!==dashboardScope())return false;
     if(initial){setHomeChrome(true);writeViewRoute('home',null,{replace:true});dashboardUI.show();await refreshDashboard({readDocuments:false});}
     else {window.history.pushState(null,'',previous);acceptedRoute=previous;}
     toast(error.message);
-  }finally{routing=false;dashboardReady=true;if(pendingRoute){const next=pendingRoute;pendingRoute=false;window.history.replaceState(null,'',next);queueMicrotask(()=>routeDashboard().catch(error=>toast(error.message)));}}
+  }finally{routing=false;if(scope===dashboardScope()){dashboardReady=true;if(pendingRoute){const next=pendingRoute;pendingRoute=false;window.history.replaceState(null,'',next);queueMicrotask(()=>routeDashboard().catch(error=>toast(error.message)));}}else pendingRoute=false;}
 }
 async function beforeDashboardMutation() {
   const scope=dashboardScope();assertDashboardScope(scope);
@@ -662,7 +658,7 @@ function showCloudConflict() {
   overlay.append(backup,useRemote);
 }
 const templateStorage={
-  getItem(key){return workspaceMode==='cloud'?JSON.stringify({version:1,templates:cloudTemplates}):localStorage.getItem(key);},
+  getItem(key){return workspaceMode==='cloud'?JSON.stringify({version:1,templates:cloudTemplates}):null;},
   setItem(key,value){
     if(workspaceMode==='local'){localStorage.setItem(key,value);return;}
     const candidate=validateWorkspace({...workspaceSnapshot(),templates:JSON.parse(value).templates});
@@ -720,9 +716,9 @@ function resumeAiAfterSignIn() {
 }
 async function fetchAccount() {
   const response=await fetch('/api/account',{cache:'no-store',credentials:'same-origin',signal:AbortSignal.timeout(15000)});
-  const next=await response.json();if(!response.ok)throw new Error(next.error?.message||'暂时无法确认账号');
+  const next=await response.json();if(response.status===401)return {authenticated:false,allowed:false,signInUrl:next.signInUrl||account?.signInUrl||'/auth'};if(!response.ok)throw new Error(next.error?.message||'暂时无法确认账号');
   if(typeof next.authenticated!=='boolean'||typeof next.allowed!=='boolean'||(next.authenticated&&typeof next.subject!=='string'))throw new Error('账号信息无效');
-  const params=new URLSearchParams(location.search),roomId=params.get('collab'),documentId=params.get('doc');if((roomId||documentId)&&next.signInUrl){const login=new URL(next.signInUrl,location.origin);login.searchParams.set('return_to','/?'+(roomId?'collab='+encodeURIComponent(roomId):'doc='+encodeURIComponent(documentId)));next.signInUrl=login.pathname+login.search;}return next;
+  if(next.signInUrl)next.signInUrl=signInDestination(next.signInUrl,location.pathname+location.search+location.hash);return next;
 }
 async function flushBeforeLeaving() {
   if(typeof outlineUI!=='undefined'&&outlineUI?.hasPending()&&await outlineUI.flush()===false)return false;
@@ -731,21 +727,6 @@ async function flushBeforeLeaving() {
   canvas.cancelAction();enhancedUI?.suspend();commit();
   if(workspaceMode==='cloud'){if(cloudLocalError&&!persist())throw cloudLocalError;await cloud.retry();return true;}
   return persist();
-}
-async function useCloud() {
-  if(activeRoom)await leaveRoom();
-  if(!account?.allowed)throw new Error('请先登录，并等待好友申请获批');
-  if(workspaceMode==='cloud'){closeModal();return true;}
-  if(!await flushBeforeLeaving())return false;
-  setWorkspaceLock(true);
-  try {const result=await cloud.load(account);workspaceMode='cloud';replaceWorkspace(result.workspace);renderCloudSaveStatus();setWorkspaceLock(false);return true;}
-  catch(error){cloud.reset();setWorkspaceLock(false);throw error;}
-}
-async function useLocal() {
-  if(activeRoom)await leaveRoom();
-  if(workspaceMode==='local'){closeModal();return true;}
-  if(!await flushBeforeLeaving())return false;
-  const next=readLocalWorkspace({includeTemplates:false});cloud.reset();workspaceMode='local';storageBlocked=false;replaceWorkspace(next);persist();return true;
 }
 function exportWorkspace() {
   if(activeRoom){download(new Blob([serializeDiagram(roomRecovery||doc)],{type:'application/json'}),'json',(roomRecovery||doc).name+' · 协作备份');toast('已导出当前协作图备份；私人空间可返回后另行导出');return true;}
@@ -806,50 +787,119 @@ function importWorkspaceBackup(value) {
 }
 function installAccountPanel() {
   accountUI=installAccountUI({getAccount:accountForNavigation,getMode:()=>workspaceMode,getSaveState:()=>workspaceMode==='cloud'&&!activeRoom?{...cloud.getSaveState(),...(cloudLocalError?{backupAvailable:false,backupError:cloudLocalError.message}:{})}:null,showModal,closeModal,modalHeader,toast,
-    hasPending:()=>!!collab?.hasPending()||(workspaceMode==='cloud'&&(cloud.hasPending()||!!cloudLocalError)),onUseLocal:useLocal,onUseCloud:useCloud,
+    hasPending:()=>!!collab?.hasPending()||(workspaceMode==='cloud'&&(cloud.hasPending()||!!cloudLocalError)),
     onImportLocal:importLocalWorkspace,onExportWorkspace:exportWorkspace,onConfigureModel:()=>configureModel(),
     onRetrySave:async()=>{if(activeRoom){await collab.retry();toast('协作内容已同步');}else{if(cloudLocalError&&!persist())throw cloudLocalError;await cloud.retry();toast('已保存到私有云空间');}return true;},
     onBeforeSignOut:flushBeforeLeaving,onAccountRefresh:refreshAccount});accountUI.update();
 }
 async function initializeAccount() {
-  installAccountPanel();
-  try {
-    account=await fetchAccount();
-    if(account.allowed){const loaded=await cloud.load(account);workspaceMode='cloud';replaceWorkspace(loaded.workspace);renderCloudSaveStatus();}
-  } catch(error){loadNotice='云端空间暂不可用，当前为本地工作台。';toast(loadNotice);}
-  finally{setWorkspaceLock(false);accountUI.update();}
-  await routeDashboard({initial:true});resumeAiAfterSignIn();
+  if(!accountUI)installAccountPanel();
+  try{await refreshAccount();}catch{ /* The locked retry view owns load failures. */ }
 }
 async function refreshAccount(options={}) {
   if(identityTask){if(typeof options.keepAiPanel==='function')identityOptions=options;return identityTask;}
   identityOptions=options;
   identityTask=(async()=>{
-    const old=account, wasCloud=workspaceMode==='cloud', needsIdentityLock=wasCloud||!!activeRoom||workspaceLocked;
-    let identityChanged=false;
-    if(needsIdentityLock)setWorkspaceLock(true);
+    const old=account, wasCloud=workspaceMode==='cloud';
+    setWorkspaceLock(true);
     try {
       const next=await fetchAccount();
-      const changed=old?.subject!==next.subject||old?.allowed!==next.allowed||(wasCloud&&!cloud.getSnapshot());
+      if(!next.authenticated||!next.allowed){
+        const destination=signInDestination(next.signInUrl||'/auth',location.pathname+location.search+location.hash);
+        const recovery=!next.authenticated||next.subject===old?.subject||next.subject===expiredAccountRecovery?.subject?captureExpiredAccountRecovery(old):null;
+        account=next;expiredAccountRecovery=recovery;lostRoomRecovery=null;clearAccountWorkspace();
+        if(recovery)showExpiredAccountRecovery(destination||'/auth',recovery);
+        else if(!next.authenticated){setWorkspaceLock(true,'请先登录，正在打开登录页…');window.location.replace(destination||'/auth');}
+        else showAccountRetry(next.role==='blocked'?'账号已停用，请联系管理员或重新登录。':'账号暂时无法使用，请刷新状态后重试。');
+        return account;
+      }
+      if(expiredAccountRecovery&&expiredAccountRecovery.subject!==next.subject)expiredAccountRecovery=null;
+      if(expiredAccountRecovery){
+        // Finish capturing the old editing state once, before any workspace load
+        // or reset. Later identity checks must not replace it with the locked UI.
+        expiredAccountRecovery=captureExpiredAccountRecovery(old)||expiredAccountRecovery;
+        account=next;lostRoomRecovery=null;clearAccountWorkspace();
+        showExpiredAccountRecovery(signInDestination(next.signInUrl||'/auth',location.pathname+location.search+location.hash)||'/auth',expiredAccountRecovery);return account;
+      }
+      const differentAccount=old?.subject!==next.subject;
+      const changed=differentAccount||old?.allowed!==next.allowed||!wasCloud||!cloud.getSnapshot();
       if(changed){
         // A new login must never inherit in-memory documents, templates or AI drafts.
         // Keep an explicitly refreshed pending user's input until cloud loading
         // succeeds, so a failed load still has a usable dialog and retry action.
         const keepAiPanel=()=>old?.subject===next.subject&&old?.role==='pending'&&!old?.allowed&&next.allowed&&typeof identityOptions?.keepAiPanel==='function'&&identityOptions.keepAiPanel()===true;
-        identityChanged=true;setWorkspaceLock(true);if(!keepAiPanel())aiUI?.reset();
+        if(!keepAiPanel())aiUI?.reset();
         if(lostRoomRecovery?.subject!==next.subject)lostRoomRecovery=null;
         if(typeof advancedUI!=='undefined')advancedUI?.reset();modelSettingsUI?.reset();workspaceLibraryUI?.reset();collabLibraryUI?.reset();outlineUI?.reset();navigationUI?.reset();
         cloud.reset();
-        if(next.allowed){const loaded=await cloud.load(next);const keepPanel=keepAiPanel();account=next;workspaceMode='cloud';replaceWorkspace(loaded.workspace,{keepAiPanel:keepPanel});renderCloudSaveStatus();}
-        else{account=next;workspaceMode='local';storageBlocked=false;replaceWorkspace(readLocalWorkspace({includeTemplates:false}));persist();}
+        // Clear the previous identity before awaiting the next account's files.
+        // A failed load must never leave somebody else's workspace on screen.
+        if(differentAccount){account=next;workspaceMode='cloud';replaceWorkspace({version:1,documents:[],currentId:null,templates:[]});}
+        const loaded=await cloud.load(next);const keepPanel=keepAiPanel();account=next;workspaceMode='cloud';replaceWorkspace(loaded.workspace,{keepAiPanel:keepPanel});renderCloudSaveStatus();
       }
-      account=next;if(lostRoomRecovery?.subject!==next.subject)lostRoomRecovery=null;setWorkspaceLock(false);collab?.resume();updateRecoveryEntry();accountUI?.update();return account;
+      account=next;if(lostRoomRecovery?.subject!==next.subject)lostRoomRecovery=null;
+      if(!roomOpening)setWorkspaceLock(false);collab?.resume();updateRecoveryEntry();accountUI?.update();return account;
     } catch(error){
-      if(needsIdentityLock||identityChanged){setWorkspaceLock(true,'暂时无法确认账号。画布已锁定，恢复连接后重试。');const button=document.createElement('button');button.className='button primary';button.textContent='重新确认账号';button.onclick=()=>refreshAccount();$('#workspace-lock').append(button);}
+      showAccountRetry('暂时无法读取账号或作品。恢复连接后重试。');
       throw error;
-    } finally{identityTask=null;identityOptions=null;if(homeVisible&&!workspaceLocked)refreshDashboard().catch(()=>{});}
-  })();return identityTask;
+    } finally{identityTask=null;identityOptions=null;if(dashboardReady&&homeVisible&&!workspaceLocked)refreshDashboard().catch(()=>{});}
+  })();
+  const result=await identityTask;
+  if(result?.authenticated&&result.allowed&&!workspaceLocked&&!dashboardReady){await routeDashboard({initial:true});resumeAiAfterSignIn();}
+  return result;
 }
-window.addEventListener('beforeunload',event=>{if((typeof outlineUI!=='undefined'&&outlineUI?.hasPending())||collab?.hasPending()||roomRecovery||lostRoomRecovery||(workspaceMode==='cloud'&&(cloud.hasPending()||!!cloudLocalError))){event.preventDefault();event.returnValue='';}});
+function clearAccountWorkspace() {
+  if(typeof advancedUI!=='undefined')advancedUI?.reset();modelSettingsUI?.reset();
+  cloud.reset();workspaceMode='cloud';replaceWorkspace({version:1,documents:[],currentId:null,templates:[]});
+}
+function showAccountRetry(message) {
+  const destination=signInDestination(account?.signInUrl||'/auth',location.pathname+location.search+location.hash);
+  if(expiredAccountRecovery&&(!account?.authenticated||account.subject===expiredAccountRecovery.subject&&!account.allowed))return showExpiredAccountRecovery(destination||'/auth',expiredAccountRecovery);
+  setWorkspaceLock(true,message);
+  const retry=document.createElement('button');retry.className='button primary';retry.textContent='重新确认账号';
+  retry.onclick=()=>refreshAccount().catch(()=>{});$('#workspace-lock').append(retry);
+  const login=document.createElement('a');login.className='button';login.textContent='重新登录';login.href=destination||'/auth';$('#workspace-lock').append(login);
+}
+function captureExpiredAccountRecovery(previous) {
+  const subject=previous?.subject||expiredAccountRecovery?.subject;if(!subject)return null;
+  const recovery=expiredAccountRecovery?.subject===subject?expiredAccountRecovery:{subject,workspace:null,diagram:null,downloaded:false};
+  if(recovery.captured)return recovery;
+  const retain=(key,value)=>{if(value&&JSON.stringify(recovery[key])!==JSON.stringify(value)){recovery[key]=clone(value);recovery.downloaded=false;}};
+  if(lostRoomRecovery?.subject===subject)retain('diagram',lostRoomRecovery.diagram);
+  if(activeRoom){
+    const draft=captureRoomDraft();
+    if(roomRecovery||collab?.hasPending()||roomBaseline&&JSON.stringify(draft)!==JSON.stringify(roomBaseline))retain('diagram',roomRecovery||draft);
+  }else if(previous?.authenticated&&previous.allowed&&workspaceMode==='cloud'){
+    const draft=captureRoomDraft(),uncommitted=JSON.stringify(draft)!==JSON.stringify(doc);
+    if(recovery.workspace||cloudLocalError||cloud.hasPending()||uncommitted){
+      const workspace=clone(workspaceSnapshot());
+      workspace.documents=workspace.documents.map(item=>item.id===draft.id?draft:item);
+      retain('workspace',workspace);
+    }
+  }
+  if(previous?.authenticated&&previous.allowed)retain('aiText',aiUI?.getDraftBackup?.());
+  return recovery.workspace||recovery.diagram||recovery.aiText?recovery:null;
+}
+function showExpiredAccountRecovery(destination,recovery) {
+  recovery.captured=true;
+  recovery.destination ||= destination;
+  const current=()=>expiredAccountRecovery===recovery&&(!account?.authenticated||account.subject===recovery.subject);
+  setWorkspaceLock(true,'登录状态已变化，有修改尚未同步。请先下载备份，再重新登录。');
+  const backup=document.createElement('button');backup.className='button primary';backup.textContent='下载未同步修改备份';
+  const login=document.createElement('button');login.className='button';login.textContent='重新登录';login.disabled=!recovery.downloaded;
+  backup.onclick=()=>{
+    if(!current())return;
+    try{
+      if(recovery.workspace)download(new Blob([JSON.stringify(recovery.workspace,null,2)],{type:'application/json'}),'json','Flowline-未同步作品备份');
+      if(recovery.diagram)download(new Blob([serializeDiagram(recovery.diagram)],{type:'application/json'}),'json',recovery.diagram.name+' · 未同步协作草稿');
+      if(recovery.aiText)download(new Blob([recovery.aiText],{type:'text/plain;charset=utf-8'}),'txt','Flowline-AI输入备份');
+      recovery.downloaded=true;login.disabled=false;backup.textContent='再次下载备份';
+    }catch{backup.textContent='下载未完成，点击重试';}
+  };
+  login.onclick=()=>{if(!current()||!recovery.downloaded)return;expiredAccountRecovery=null;window.location.replace(recovery.destination);};
+  $('#workspace-lock').append(backup,login);
+}
+window.addEventListener('beforeunload',event=>{if((typeof outlineUI!=='undefined'&&outlineUI?.hasPending())||collab?.hasPending()||roomRecovery||lostRoomRecovery||(expiredAccountRecovery&&!expiredAccountRecovery.downloaded)||(workspaceMode==='cloud'&&(cloud.hasPending()||!!cloudLocalError))){event.preventDefault();event.returnValue='';}});
 window.addEventListener('online',()=>{if(workspaceMode==='cloud'&&!workspaceLocked&&cloud.hasPending())cloud.retry().catch(()=>{});});
 window.addEventListener('focus',()=>{if(account)refreshAccount().catch(()=>{});});
 document.addEventListener('visibilitychange',()=>{
@@ -893,7 +943,7 @@ function commitRoom() {
   catch(error){roomRecovery=draft;doc=collab.getDoc()||clone(roomBaseline);roomBaseline=clone(doc);canvas.setDocument(doc);toast(error.message+'；可在协作详情导出未提交草稿');collabUI?.update();return false;}
 }
 function resetRoom() {
-  if(typeof collabLibraryUI!=='undefined')collabLibraryUI?.reset();collab?.reset();collabUI?.reset();activeRoom=null;roomBaseline=null;privateDocId=null;roomRecovery=null;receivingRoom=false;canvas.setReadOnly(false);
+  if(typeof collabLibraryUI!=='undefined')collabLibraryUI?.reset();collab?.reset();collabUI?.reset();activeRoom=null;roomOpening=null;roomBaseline=null;privateDocId=null;roomRecovery=null;receivingRoom=false;canvas.setReadOnly(false);
 }
 function returnToPrivate({navigate=true}={}) {
   const id=privateDocId;resetRoom();doc=documents.find(item=>item.id===id)||documents[0]||createDiagram('blank');
@@ -910,14 +960,19 @@ async function leaveRoom({recover=false,navigate=true,close=true}={}) {
 async function openRoom(id) {
   if(!account?.allowed)throw new Error('请先登录，并等待好友申请获批');
   if(activeRoom?.id===id){enterEditor();closeModal();return true;}
+  const subject=account.subject;
   if(!await flushBeforeLeaving())throw new Error('请先保存当前文件');
+  if(account?.subject!==subject||!account.allowed||workspaceLocked)return false;
+  const opening={id,subject};roomOpening=opening;
+  const current=()=>roomOpening===opening&&account?.subject===subject&&activeRoom?.id===id;
+  let releaseLock=false;
   privateDocId=doc.id;activeRoom={id,name:'协作图',role:'viewer',peers:[],syncState:'loading'};
   setWorkspaceLock(true,'正在读取协作图…');
   try{
-    const loaded=await collab.load(id);activeRoom={...activeRoom,...loaded.room};doc=loaded.diagram;roomBaseline=clone(doc);
+    const loaded=await collab.load(id);if(!current())return false;activeRoom={...activeRoom,...loaded.room};doc=loaded.diagram;roomBaseline=clone(doc);
     enterEditor();canvas.setDocument(doc,{fit:true});canvas.setSelection();setLibrary(doc.kind);closeModal();updateChrome();renderInspector();return true;
-  }catch(error){if(activeRoom)returnToPrivate();throw error;}
-  finally{setWorkspaceLock(false);}
+  }catch(error){if(!current())return false;returnToPrivate();releaseLock=true;throw error;}
+  finally{if(current()){roomOpening=null;releaseLock=true;}if(releaseLock&&!identityTask&&account?.subject===subject)setWorkspaceLock(false);}
 }
 async function createRoom({name}={}) {
   if(activeRoom)throw new Error('请先返回私人文件');
@@ -928,7 +983,7 @@ async function createRoom({name}={}) {
   const result=await response.json();if(!response.ok)throw new Error(result.error?.message||'创建协作图失败');
   if(account?.subject!==subject)throw new Error('账号已切换，请在对应账号的协作列表中查看新文件');
   if(!result.room?.id)throw new Error('创建结果无效，请先刷新协作列表确认');
-  await openRoom(result.room.id);collabUI.show('members');return true;
+  if(!await openRoom(result.room.id))return false;collabUI.show('members');return true;
 }
 async function recoverRoomCopy() {
   const draft=clone(roomRecovery||doc);

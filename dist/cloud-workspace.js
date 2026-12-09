@@ -132,9 +132,10 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
   function fail(session, error) {
     if (!active(session)) throw cancelled();
     if (error.identityLost) {
+      const recovery = { subject: session.subject, hasPending: dirty(session), workspace: dirty(session) ? clone(session.latest.workspace) : null };
       reset();
       try { onStatus('error', error.message, saveState()); } catch { /* Keep identity cleanup intact. */ }
-      try { onIdentityLost(error); } catch { /* Callers still receive the error. */ }
+      try { onIdentityLost(error, recovery); } catch { /* Callers still receive the error. */ }
     } else {
       session.error = error; backup(session); scheduleRetry(session);
       emit(session, 'error', error.message);

@@ -27,7 +27,7 @@ function harness(url = 'http://localhost/?doc=private-one') {
     URL, URLSearchParams, AbortSignal, Promise, JSON, queueMicrotask,
     storeAiSignInDraft, consumeAiSignInDraft, location,
     account: { ...signedIn }, sessionStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
-    workspaceMode: 'cloud', workspaceLocked: false, cloudLocalError: null, activeRoom: null, roomRecovery: null,
+    workspaceMode: 'cloud', workspaceLocked: false, cloudLocalError: null, activeRoom: null, roomOpening: null, expiredAccountRecovery: null, roomRecovery: null,
     outlineUI: { hasPending: () => false }, canvas: { cancelAction() { operations.push('cancel-canvas'); } }, enhancedUI: { suspend() { operations.push('finish-edit'); } },
     cloud: { async retry() { operations.push('save-private'); } }, collab: { async flush() { operations.push('save-room'); } },
     commit() { operations.push('commit-private'); }, commitRoom() { operations.push('commit-room'); }, persist: () => true,
@@ -37,7 +37,7 @@ function harness(url = 'http://localhost/?doc=private-one') {
     clone: copy, doc: { id: 'private-one', name: '私人作品', nodes: [], edges: [], kind: 'mind' },
     documents: [{ id: 'private-one', name: '私人作品', nodes: [], edges: [], kind: 'mind' }],
     collabUI: { show(view) { operations.push(['collab-panel', view]); } },
-    openRoom: async id => { operations.push(['open-room', id]); context.activeRoom = { id, role: 'owner' }; },
+    openRoom: async id => { operations.push(['open-room', id]); context.activeRoom = { id, role: 'owner' }; return true; },
     fetch: async (url, init) => { requests.push({ url, ...init, payload: JSON.parse(init.body) }); return response({ room: { id: 'created-room' } }); },
     dashboardNavigation: false, homeVisible: false, routing: false, pendingRoute: false, dashboardReady: false, acceptedRoute: '/',
     dashboardScope: () => 'cloud:journey-alice', assertDashboardScope() {},
@@ -50,7 +50,7 @@ function harness(url = 'http://localhost/?doc=private-one') {
   context.window = { location: { assign(value) { assigned.push(value); } }, history: { replaceState(_state, _title, value) { navigate(value); }, pushState(_state, _title, value) { navigate(value); } } };
   for (const [from, to] of [
     ['function accountForNavigation()', 'async function fetchAccount('],
-    ['async function flushBeforeLeaving()', 'async function useCloud('],
+    ['async function flushBeforeLeaving()', 'function exportWorkspace('],
     ['async function leaveRoom(', 'async function openRoom('],
     ['async function createRoom(', 'async function recoverRoomCopy('],
     ['function writeViewRoute(', 'function enterEditor('],
@@ -192,7 +192,7 @@ function enableAccountRefresh(h) {
     '#workspace-lock': { append() {} },
   };
   Object.assign(c, {
-    account: { ...signedIn, allowed: false, role: 'pending' }, workspaceMode: 'local', identityTask: null, identityOptions: null,
+    account: { ...signedIn, allowed: false, role: 'pending' }, workspaceMode: 'local', identityTask: null, identityOptions: null, dashboardReady: true,
     lostRoomRecovery: null, clipboard: {}, histories: new Map(), fileFilters: {}, cloudTemplates: [], currentId: 'private-one',
     modelSettingsUI: { reset() {} }, workspaceLibraryUI: { reset() {} }, collabLibraryUI: { reset() {} }, navigationUI: { reset() {} },
     outlineUI: { reset() {} }, templateUI: { reset() {} }, accountUI: { update() {} },
@@ -248,4 +248,15 @@ test('ordinary same-account refresh does not reset an active AI task or its dial
   const h = harness(), c = h.context, ui = enableAccountRefresh(h); c.account = { ...signedIn }; c.workspaceMode = 'cloud';
   await c.refreshAccount();
   assert.equal(ui.modal.open, true); assert.ok(!h.operations.includes('reset-ai')); assert.ok(!h.operations.includes('clear-modal'));
+});
+
+test('a stale dashboard route rejection cannot replace the next identity route or show its error', async () => {
+  const h = harness('http://localhost/?collab=old-room'), c = h.context;
+  let subject = 'journey-alice', reject; c.dashboardScope = () => subject;
+  c.openRoom = () => new Promise((_resolve, fail) => { reject = fail; });
+  const routing = c.routeDashboard({initial:true});
+  subject = 'journey-bob'; c.account = {...signedIn,subject}; c.pendingRoute = '/?doc=stale-private'; h.navigate('/?doc=bob-private');
+  reject(new Error('old Alice room rejected')); await routing;
+  assert.equal(c.location.search, '?doc=bob-private'); assert.deepEqual(h.notices, []);
+  assert.equal(c.dashboardReady, false); assert.equal(c.pendingRoute, false);
 });
