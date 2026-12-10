@@ -3,8 +3,9 @@ import { applyDiagramDiff, materializeCollabDocument, encodeBase64, decodeBase64
 
 const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
 const noop = () => {};
-const OPTIONAL_FIELDS = ['parentId', 'locked', 'isGroup', 'waypoints', 'labelOffsetX', 'labelOffsetY', 'autoRoute', 'lineJump'];
+const OPTIONAL_FIELDS = ['parentId', 'groupId', 'locked', 'isGroup', 'waypoints', 'labelOffsetX', 'labelOffsetY', 'autoRoute', 'lineJump'];
 const optionalFieldKey = (type, id, key) => JSON.stringify([type, id, key]);
+const groupMembershipKey = groupId => optionalFieldKey('groups', groupId, 'membership');
 function changedOptionalFields(base, next) {
   const changed = new Set();
   for (const type of ['nodes', 'edges']) {
@@ -13,6 +14,11 @@ function changedOptionalFields(base, next) {
       const previous = before.get(item.id); if (!previous) continue;
       for (const key of OPTIONAL_FIELDS) if (JSON.stringify(previous[key]) !== JSON.stringify(item[key])) changed.add(optionalFieldKey(type, item.id, key));
     }
+  }
+  const beforeNodes = new Map(base.nodes.map(node => [node.id, node])), afterNodes = new Map(next.nodes.map(node => [node.id, node]));
+  for (const id of new Set([...beforeNodes.keys(), ...afterNodes.keys()])) {
+    const before = beforeNodes.get(id)?.groupId, after = afterNodes.get(id)?.groupId;
+    if (before !== after) for (const groupId of [before, after]) if (groupId) changed.add(groupMembershipKey(groupId));
   }
   return changed;
 }
@@ -159,13 +165,17 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
     // Observe actual changed types before deciding whether undo is safe.
     for (const [changed, keys] of transaction.changed) {
       for (const [type, root] of roots) {
-        if (changed === root) { for (const id of keys) if (typeof id === 'string') { touch(type, id, true, root.get(id), true); for (const key of OPTIONAL_FIELDS) optionalFields.add(optionalFieldKey(type, id, key)); } continue; }
+        if (changed === root) { for (const id of keys) if (typeof id === 'string') { touch(type, id, true, root.get(id), true); for (const key of OPTIONAL_FIELDS) optionalFields.add(optionalFieldKey(type, id, key)); if(type==='nodes'){const groupId=root.get(id)?.get('groupId');if(groupId)optionalFields.add(groupMembershipKey(groupId));} } continue; }
         const text = changed instanceof Y.Text && changed._item?.parentSub === 'label';
         const entity = text ? changed._item.parent : changed;
         const deletedText = text && (transaction.changedParentTypes.get(changed) || []).some(event => event.target === changed && event.delta?.some(part => part.delete > 0));
         if (entity instanceof Y.Map && entity._item?.parent === root) {
           touch(type, entity._item.parentSub, text || keys.has('label'), entity, deletedText || (!text && keys.has('label')));
           if (!text) for (const key of keys) if (OPTIONAL_FIELDS.includes(key)) optionalFields.add(optionalFieldKey(type, entity._item.parentSub, key));
+          if (!text && type === 'nodes' && keys.has('groupId')) {
+            const previous = (transaction.changedParentTypes.get(entity) || []).find(event => event.target === entity)?.changes.keys.get('groupId')?.oldValue;
+            for(const groupId of [previous,entity.get('groupId')])if(typeof groupId==='string')optionalFields.add(groupMembershipKey(groupId));
+          }
         }
       }
     }
@@ -189,7 +199,7 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
     return result;
   }
   function noteRemoteStructure(session, before, after) {
-    const touched = new Set(), labels = new Set();
+    const touched = new Set(), labels = new Set(), groupChanges = new Set();
     for (const type of ['nodes', 'edges']) {
       const previous = new Map(before[type].map(item => [item.id, item])), next = new Map(after[type].map(item => [item.id, item]));
       for (const id of new Set([...previous.keys(), ...next.keys()])) if (JSON.stringify(previous.get(id)) !== JSON.stringify(next.get(id))) {
@@ -200,9 +210,10 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
           const seen = new Set(); let parent = item?.parentId;
           while (parent && !seen.has(parent)) { seen.add(parent); touched.add(`nodes:${parent}`); parent = map.get(parent)?.parentId; }
         }
+        if(type==='nodes'&&previous.get(id)?.groupId!==next.get(id)?.groupId)for(const groupId of [previous.get(id)?.groupId,next.get(id)?.groupId])if(groupId)groupChanges.add(groupMembershipKey(groupId));
       }
     }
-    protectHistory(session, touched, new Set());
+    protectHistory(session, touched, new Set(), new Set(), groupChanges);
   }
   function drainRemote({ force = false } = {}) {
     const session = current;

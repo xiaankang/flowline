@@ -113,6 +113,7 @@ function wireAccountRefresh(h, initialAccount) {
     advancedUI: null, modelSettingsUI: null, workspaceLibraryUI: null, collabLibraryUI: null, outlineUI: null, navigationUI: null, templateUI: null,
     homeVisible: false, dashboardReady: true, location: {pathname:'/',search:'',hash:''}, signInDestination:()=>'/auth', documents: [h.source], doc: h.source, currentId: h.source.id, clipboard: null, histories: new Map(), fileFilters: {}, cloudTemplates: [],
     clone: value => structuredClone(value), createDiagram,
+    clearedClipboardSubjects: [], graphClipboard: { clear(subject) { context.clearedClipboardSubjects.push(subject); } },
     cloud: { reset() {}, getSnapshot: () => null, load: async () => ({ workspace: { documents: [h.source], currentId: h.source.id, templates: [] } }) },
     collab: { resume() {} }, accountUI: { update() {} },
     enhancedUI: { finishEdit() {}, closeMenus() {} }, canvas: { cancelAction() {}, setFormatPainter() {}, setDocument() {}, setSelection() {} },
@@ -403,6 +404,7 @@ test('real host account switch still clears AI input immediately even when the n
   await h.show('generate', json({ error: { code: 'membership_required' } }, 403)); h.input('不应交给另一个账号的想法');
   await h.click('aiAccountStatus');
   assert.equal(host.workspaceLocked, true);
+  assert.deepEqual(host.clearedClipboardSubjects, [localMember.subject]);
   assert.equal(h.api.read().service.state, 'idle'); assert.equal(h.panelMarkup(), '');
   assert.equal(h.requests.length, 1);
   host.account = { ...localMember, subject: 'another-member' };

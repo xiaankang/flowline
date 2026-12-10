@@ -18,7 +18,7 @@ function fixture() {
   return { version: 1, currentId: doc.id, documents: [doc], templates: [] };
 }
 function harness(cloud, { actualToast = false } = {}) {
-  const elements = new Map(), downloads = [], notices = [], replacements = [], listeners = new Map(), timers = new Map();
+  const elements = new Map(), downloads = [], notices = [], replacements = [], readOnlyUpdates = [], listeners = new Map(), timers = new Map();
   let now = Date.now(), nextTimer = 1;
   class ClockDate extends Date { static now() { return now; } }
   function node(tagName = 'div') {
@@ -54,10 +54,10 @@ function harness(cloud, { actualToast = false } = {}) {
       remove() { this.isConnected = false; for (const child of this.children) child.remove(); if (this.id && elements.get('#' + this.id) === this) elements.delete('#' + this.id); },
     };
   }
-  for (const id of ['#app', '#modal', '#save-status', '#toast', '#modal-content .modal-header']) elements.set(id, node(id === '#modal' ? 'dialog' : 'div'));
+  for (const id of ['#app', '#modal', '#save-status', '#toast', '#modal-content .modal-header', '#document-name', '.local-note span']) elements.set(id, node(id === '#modal' ? 'dialog' : 'div'));
   const document = { title: '', body: node(), createElement: tagName => node(tagName) };
   const context = vm.createContext({
-    cloud, account: { ...account }, accountUI: null, workspaceMode: 'cloud', activeRoom: null, workspaceLocked: false, cloudLocalError: null,
+    cloud, account: { ...account }, accountUI: null, workspaceMode: 'cloud', activeRoom: null, workspaceLocked: false, homeVisible: false, cloudLocalError: null,
     memoryWorkspace: clone(cloud.getSnapshot()),
     workspaceSnapshot: () => clone(context.memoryWorkspace),
     collab: null, roomRecovery: null, lostRoomRecovery: null, expiredAccountRecovery: null,
@@ -66,8 +66,9 @@ function harness(cloud, { actualToast = false } = {}) {
     setTimeout(callback, delay) { const id = nextTimer++; timers.set(id, { callback, at: now + delay }); return id; },
     clearTimeout(id) { timers.delete(id); },
     $: selector => elements.get(selector) || null,
+    $$: () => [], renderToolState() {},
     esc: value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]),
-    canvas: { cancelAction() {} }, enhancedUI: { suspend() {} }, commit() {},
+    canvas: { cancelAction() {}, setReadOnly(value) { readOnlyUpdates.push(value); } }, enhancedUI: { suspend() {} }, commit() {},
     modalHeader: () => '',
     showModal() { elements.get('#save-panel')?.remove(); const panel = node(); panel.id = 'save-panel'; elements.set('#save-panel', panel); elements.get('#modal').open = true; },
     closeModal() { elements.get('#modal').open = false; },
@@ -76,6 +77,7 @@ function harness(cloud, { actualToast = false } = {}) {
     replaceWorkspace: next => replacements.push(clone(next)),
   });
   vm.runInContext(section('function setWorkspaceLock(', 'setWorkspaceLock(true);'), context);
+  vm.runInContext(section('function canEdit()', 'function captureRoomDraft()'), context);
   vm.runInContext(section('function persist()', 'function commit('), context);
   vm.runInContext(section('function renderCloudSaveStatus(', 'const templateStorage='), context);
   vm.runInContext(section("window.addEventListener('beforeunload'", "window.addEventListener('online'"), context);
@@ -89,7 +91,7 @@ function harness(cloud, { actualToast = false } = {}) {
     }
     throw new Error('timer did not settle');
   }
-  return { context, elements, downloads, notices, replacements, listeners, timers, advance, now: () => now, status: () => elements.get('#save-status').textContent, panel: () => elements.get('#save-panel')?.innerHTML || '', overlay: () => elements.get('#workspace-lock') };
+  return { context, elements, downloads, notices, replacements, readOnlyUpdates, listeners, timers, advance, now: () => now, status: () => elements.get('#save-status').textContent, panel: () => elements.get('#save-panel')?.innerHTML || '', overlay: () => elements.get('#workspace-lock') };
 }
 function draftStore() {
   const data = new Map();
@@ -174,6 +176,8 @@ test('conflict recovery locks the canvas, requires backup, and then uses a fresh
   assert.deepEqual(h.replacements, [h.remote]);
   assert.equal(h.cloud.hasPending(), false); assert.equal(h.context.workspaceLocked, false);
   assert.equal(h.overlay().open, false);
+  assert.deepEqual(h.readOnlyUpdates, [false], 'reconciled workspace restores canvas editing');
+  assert.equal(h.elements.get('#document-name').disabled, false);
   assert.equal(h.status(), '已保存');
   assert.match(h.elements.get('#save-status').title, /已保存到私有云空间/);
 });

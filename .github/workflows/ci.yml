@@ -46,3 +46,23 @@ jobs:
       - name: Remove only the disposable CI project
         if: always()
         run: docker compose -p flowline-uat down -v --remove-orphans
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - name: Publish the tested release commit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/release.mjs

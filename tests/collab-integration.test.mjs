@@ -6,6 +6,7 @@ import * as Y from '../dist/vendor-yjs.js';
 import { createDiagram, createNode, clone, serializeDiagram, validateDiagram } from '../dist/model.js';
 import { createCollabDocument, encodeBase64, decodeBase64 } from '../dist/collab-model.js';
 import { createCollabClient } from '../dist/collab-client.js';
+import { createGraphClipboard } from '../dist/graph-clipboard.js';
 
 const source = fs.readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
 const enhancements = fs.readFileSync(new URL('../dist/enhancements.js', import.meta.url), 'utf8');
@@ -26,6 +27,8 @@ function harness(t) {
   const diagram = createDiagram('blank'); diagram.id = 'room-test'; diagram.name = '协作图';
   diagram.nodes.push(createNode('rect', 0, 0, { id: 'shared-node', label: '原始协作文字' }));
   const shared = createCollabDocument(diagram), tasks = [], notices = [], downloads = [], locks = [], listeners = new Map();
+  const clipboardValues = new Map(), clipboardClears = [];
+  const clipboardStorage = { getItem: key => clipboardValues.get(key) ?? null, setItem: (key, value) => clipboardValues.set(key, value), removeItem: key => clipboardValues.delete(key) };
   let remoteAccount = identity('alice'), accountFailure = null, denied = false, resetCalls = 0, role = 'editor';
   const requests = [];
   const elements = new Map();
@@ -74,6 +77,9 @@ function harness(t) {
       return client;
     },
   });
+  c.graphClipboard = createGraphClipboard({ getSubject: () => c.account?.authenticated && c.account.allowed ? c.account.subject : null, storage: clipboardStorage, clipboard: null });
+  const clearClipboard = c.graphClipboard.clear;
+  c.graphClipboard.clear = subject => { clipboardClears.push(subject); return clearClipboard(subject); };
   const getterStart = enhancements.indexOf('getDraft(){'), getterEnd = enhancements.indexOf(',edit,finishEdit', getterStart);
   assert.ok(getterStart >= 0 && getterEnd > getterStart, 'Missing enhancements getDraft boundary');
   c.enhancedUI.getDraft = vm.runInContext(`({${enhancements.slice(getterStart, getterEnd)}}).getDraft`, c);
@@ -83,7 +89,7 @@ function harness(t) {
   vm.runInContext(section('function installCollaboration()', '\nenhancedUI=installEnhancements'), c);
   c.installCollaboration();
   t.after(() => { c.collab.reset(); shared.destroy(); });
-  return { c, privateDoc, originalPrivate, diagram, document, elements, locks, notices, downloads, listeners, requests,
+  return { c, privateDoc, originalPrivate, diagram, document, elements, locks, notices, downloads, listeners, requests, clipboardStorage, clipboardClears,
     account(value) { remoteAccount = value; }, failAccount(error) { accountFailure = error; }, deny() { denied = true; },
     role(value) { role = value; },
     resetCalls: () => resetCalls,
@@ -122,9 +128,14 @@ test('revoked access preserves an exportable same-account draft without writing 
 });
 
 test('a newly confirmed account cannot see or export the previous account recovery', async t => {
-  const h = harness(t); await rejectedPendingEdit(h); h.account(identity('bob'));
+  const h = harness(t);
+  h.c.graphClipboard.write({ nodes: h.privateDoc.nodes, edges: [] });
+  await rejectedPendingEdit(h); h.account(identity('bob'));
   await h.drainTasks();
   assert.equal(h.c.account.subject, 'bob');
+  assert.deepEqual(h.clipboardClears, ['alice']);
+  assert.equal(h.c.graphClipboard.readLocal(), null);
+  assert.equal(createGraphClipboard({ getSubject: () => 'alice', storage: h.clipboardStorage, clipboard: null }).readLocal(), null);
   assert.equal(h.c.lostRoomRecovery, null);
   assert.equal(h.elements.get('[data-action="recover-collab"]').hidden, true);
   h.c.showLostRoomRecovery();
@@ -211,6 +222,7 @@ test('saving with an unsubmitted recovery never flushes or reports successful sy
 
 test('confirmed account switch clears AI secrets and recovery before a new workspace load can fail', async t => {
   const h = harness(t); h.c.activeRoom = null;
+  h.c.graphClipboard.write({ nodes: h.privateDoc.nodes, edges: [] });
   h.c.workspaceMode = 'local'; h.c.workspaceLocked = false;
   h.c.lostRoomRecovery = { subject: 'alice', diagram: h.diagram };
   let aiReset = 0, modelsReset = 0;
@@ -218,6 +230,8 @@ test('confirmed account switch clears AI secrets and recovery before a new works
   h.account(identity('bob'));
   h.c.cloud.load = async () => {
     assert.ok(aiReset >= 1); assert.equal(modelsReset, 1);
+    assert.deepEqual(h.clipboardClears, ['alice']);
+    assert.equal(createGraphClipboard({ getSubject: () => 'alice', storage: h.clipboardStorage, clipboard: null }).readLocal(), null);
     assert.equal(h.c.workspaceLocked, true); assert.equal(h.c.lostRoomRecovery, null);
     throw new Error('new workspace unavailable');
   };

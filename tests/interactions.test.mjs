@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { SHAPES, createNode, createEdge, isContainerShape, nodeMarkup } from '../dist/model.js';
-import { oppositeSide, findDirectionalNeighbor, smartSnap, alignNodes, connectedNodePlacement } from '../dist/interactions.js';
+import { SHAPES, createNode, createEdge, createDiagram, validateDiagram, isContainerShape, nodeMarkup } from '../dist/model.js';
+import { oppositeSide, findDirectionalNeighbor, smartSnap, alignNodes, connectedNodePlacement, resizeSelectionGeometry } from '../dist/interactions.js';
 
 const node = (id, x, y, extras = {}) => createNode('rect', x, y, { id, w: 100, h: 60, ...extras });
 const doc = nodes => ({ nodes, edges: [] });
@@ -20,6 +20,17 @@ test('selection and connection highlight follow every shape contour at any zoom'
     if (shape === 'diamond') assert.equal(selected.includes('<rect'), false);
     if (shape === 'ellipse') assert.ok(selected.startsWith('<ellipse'));
   }
+});
+
+test('resize extrema survive strict diagram validation and serialized save roundtrip', () => {
+  const fixtures = [[node('minimum',100,100,{w:120,h:64})],[node('a',-98000,-99000,{w:159.7,h:53.3}),node('b',-97000,-98000,{w:211.3,h:79.1})]];
+  for(const originals of fixtures)for(const handle of ['nw','n','ne','e','se','s','sw','w'])for(const delta of [{x:-1000000,y:-1000000},{x:1000000,y:1000000}])for(const centered of [false,true])for(const proportional of [false,true]){
+    const geometry=resizeSelectionGeometry(originals,handle,delta,{centered,proportional});
+    const diagram={...createDiagram(),nodes:originals.map(original=>({...original,...geometry.nodes.find(n=>n.id===original.id)})),edges:[]};
+    const saved=validateDiagram(JSON.parse(JSON.stringify(diagram)));
+    assert.deepEqual(saved.nodes.map(({x,y,w,h})=>({x,y,w,h})),diagram.nodes.map(({x,y,w,h})=>({x,y,w,h})),`${handle} centered=${centered} proportional=${proportional}`);
+  }
+  assert.equal(resizeSelectionGeometry(fixtures[0],'se',{x:-10000,y:-10000}).nodes[0].w,40);
 });
 
 test('directional neighbors choose matching facing ports in all four directions', () => {
@@ -235,4 +246,77 @@ test('placement stays finite and within document bounds near every corner', () =
     assert.ok(Math.abs(point.x) <= 100000 && Math.abs(point.y) <= 100000);
     assert.equal(overlap({ ...point, w: 168, h: 64 }, source), false);
   }
+});
+
+const near = (actual, expected) => assert.ok(Math.abs(actual - expected) < 1e-6, `${actual} should equal ${expected}`);
+test('eight resize directions keep the opposite side fixed and never move inactive axes', () => {
+  const original = [node('a', 100, 200, { w: 160, h: 80 })];
+  const cases = {
+    nw: [120, 210, 140, 70], n: [100, 210, 160, 70], ne: [100, 210, 180, 70],
+    e: [100, 200, 180, 80], se: [100, 200, 180, 90], s: [100, 200, 160, 90],
+    sw: [120, 200, 140, 90], w: [120, 200, 140, 80],
+  };
+  for (const [handle, expected] of Object.entries(cases)) {
+    const result = resizeSelectionGeometry(original, handle, { x: 20, y: 10 });
+    for (const [index, key] of ['x', 'y', 'w', 'h'].entries()) near(result.nodes[0][key], expected[index]);
+  }
+  assert.deepEqual(original[0], node('a', 100, 200, { w: 160, h: 80 }));
+});
+
+test('corner resizing keeps proportion with Shift, center with Alt, and supports both together', () => {
+  const original = [node('a', 100, 200, { w: 160, h: 80 })];
+  for (const handle of ['nw', 'ne', 'sw', 'se']) {
+    const result = resizeSelectionGeometry(original, handle, {x:20,y:5}, { proportional:true, centered:true });
+    const resized = result.nodes[0];
+    near(resized.w / resized.h, 2); near(resized.x + resized.w / 2, 180); near(resized.y + resized.h / 2, 240);
+  }
+  const horizontal = resizeSelectionGeometry(original, 'e', {x:20,y:30}, {proportional:true,centered:true}).nodes[0];
+  near(horizontal.x,80); near(horizontal.w,200); near(horizontal.y,200); near(horizontal.h,80);
+});
+
+test('resize snapping follows preference, keeps an untouched axis exact, and returns exactly to origin', () => {
+  const original = [node('a', 103, 207, { w: 168, h: 64 })];
+  const precise = resizeSelectionGeometry(original,'se',{x:7,y:7}).nodes[0];
+  near(precise.w,175); near(precise.h,71);
+  const snapped = resizeSelectionGeometry(original,'se',{x:7,y:0},{grid:true}).nodes[0];
+  near(snapped.x+snapped.w,280); near(snapped.h,64);
+  const back = resizeSelectionGeometry(original,'se',{x:0,y:0},{grid:true}).nodes[0];
+  for(const key of ['x','y','w','h'])near(back[key],original[0][key]);
+});
+
+test('multi-resize scales node sizes and spacing together and stops at each member size limit', () => {
+  const original = [node('a',0,0,{w:80,h:40}),node('b',160,80,{w:160,h:80})];
+  const result=resizeSelectionGeometry(original,'se',{x:320,y:160});
+  assert.deepEqual(result.nodes,[{id:'a',x:0,y:0,w:160,h:80},{id:'b',x:320,y:160,w:320,h:160}]);
+  const minimum=resizeSelectionGeometry(original,'nw',{x:10000,y:10000},{proportional:true});
+  near(minimum.scaleX,.6);near(minimum.scaleY,.6);
+  for(const n of minimum.nodes){assert.ok(n.w>=40);assert.ok(n.h>=24);}
+  const maximum=resizeSelectionGeometry(original,'se',{x:1000000,y:1000000},{proportional:true});
+  near(maximum.nodes[1].w,4000);near(maximum.nodes[0].w/maximum.nodes[1].w,.5);
+});
+
+test('a shared resize stops at world limits without distorting relative geometry', () => {
+  const original=[node('a',-99950,0,{w:100,h:60}),node('b',-99800,0,{w:100,h:60})];
+  const result=resizeSelectionGeometry(original,'w',{x:-1000,y:0});
+  assert.ok(result.nodes[0].x>=-100000);near(result.nodes[0].x,-100000);
+  near((result.nodes[1].x-result.nodes[0].x)/result.nodes[0].w,1.5);
+});
+
+test('resizing a lone container frame keeps unscaled contents inside its title and borders', () => {
+  const original=[node('frame',0,0,{w:500,h:300})];
+  const child={parentId:'frame',x:60,y:70,w:200,h:80};
+  for(const [handle,delta]of [['nw',{x:300,y:200}],['se',{x:-400,y:-250}]]){
+    const result=resizeSelectionGeometry(original,handle,delta,{contained:[child]}).nodes[0];
+    assert.ok(child.x>=result.x+8-1e-6);assert.ok(child.y>=result.y+30-1e-6);
+    assert.ok(child.x+child.w<=result.x+result.w-8+1e-6);assert.ok(child.y+child.h<=result.y+result.h-8+1e-6);
+  }
+});
+
+test('quick continuation reserves the actual requested dimensions and sanitizes invalid dimensions', () => {
+  const source=node('source',0,0), obstacle=node('obstacle',400,-60,{w:200,h:200});
+  const position=connectedNodePlacement(doc([source,obstacle]),source.id,'right','rect',{w:300,h:120});
+  assert.ok(!overlap({...position,w:300,h:120},obstacle));
+  const left=connectedNodePlacement(doc([source]),source.id,'left','rect',{w:300,h:120});
+  near(left.x,-380);near(left.y,-30);
+  assert.deepEqual(connectedNodePlacement(doc([source]),source.id,'left','rect',{w:NaN,h:Infinity}),connectedNodePlacement(doc([source]),source.id,'left','rect'));
 });

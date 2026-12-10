@@ -62,6 +62,7 @@ async function setup(t, configure = () => {}) {
 
 
 for (const scenario of [
+  {name:'logical group membership',configure:()=>{},set:(d,v)=>{d.nodes[0].groupId=v;},get:d=>d.nodes[0].groupId,values:['group-a','group-b','group-c']},
   {name:'label offset',configure:()=>{},set:(d,v)=>{d.edges[0].labelOffsetX=v;},get:d=>d.edges[0].labelOffsetX,values:[123,456,789]},
   {name:'manual bends',configure:()=>{},set:(d,v)=>{d.edges[0].waypoints=[{x:v,y:100}];},get:d=>d.edges[0].waypoints?.[0].x,values:[123,456,789]},
   {name:'container membership',configure:d=>{for (const id of ['box-a','box-b','box-c']) d.nodes.push(createNode('container',-40,-40,{id,w:700,h:300}));},set:(d,v)=>{d.nodes[0].parentId=v;},get:d=>d.nodes[0].parentId,values:['box-a','box-b','box-c']},
@@ -106,4 +107,17 @@ test('undoing a new container preserves a peer-added child and its membership',a
   s.edit('alice',d=>{d.nodes.unshift(createNode('container',-40,-40,{id:'group',w:600,h:300,isGroup:true}));d.nodes.find(n=>n.id==='topic').parentId='group';});await s.clients.alice.flush();await s.clients.bob.retry();
   s.edit('bob',d=>{d.nodes.push(createNode('rect',200,140,{id:'peer-child',parentId:'group',label:'同伴添加的成员'}));});await s.clients.bob.flush();
   await s.clients.alice.undo();const after=await s.converge();assert.ok(after.nodes.some(n=>n.id==='group'));assert.equal(after.nodes.find(n=>n.id==='peer-child').parentId,'group');
+});
+
+test('logical grouping undo and redo preserve unrelated peer text',async t=>{
+  const s=await setup(t);s.edit('alice',d=>{for(const node of d.nodes)node.groupId='logical-team';});await s.clients.alice.flush();await s.clients.bob.retry();
+  s.edit('bob',d=>{d.nodes[0].label='同伴的新文字';});await s.clients.bob.flush();
+  await s.clients.alice.undo();const undone=await s.converge();assert.ok(undone.nodes.every(n=>!n.groupId));assert.equal(undone.nodes[0].label,'同伴的新文字');
+  await s.clients.alice.redo();const redone=await s.converge();assert.ok(redone.nodes.every(n=>n.groupId==='logical-team'));assert.equal(redone.nodes[0].label,'同伴的新文字');
+});
+
+test('undoing a logical group preserves a member added by a collaborator',async t=>{
+  const s=await setup(t);s.edit('alice',d=>{for(const node of d.nodes)node.groupId='logical-team';});await s.clients.alice.flush();await s.clients.bob.retry();
+  s.edit('bob',d=>{d.nodes.push(createNode('rect',300,140,{id:'peer-member',groupId:'logical-team',label:'同伴新增成员'}));});await s.clients.bob.flush();
+  await s.clients.alice.undo();const after=await s.converge();assert.equal(after.nodes.length,3);assert.ok(after.nodes.every(n=>n.groupId==='logical-team'));assert.ok(s.statuses.alice.some(x=>/同伴/.test(x.message)));
 });

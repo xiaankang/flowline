@@ -1,5 +1,5 @@
 import { descendants, movableSelection, translatedEdges } from './graph-structure.js';
-import {createNode, createEdge, nodeMarkup, nodeTextLayout, edgeGeometry} from './model.js';
+import {createNode, createEdge, nodeMarkup, nodeTextLayout, edgeGeometry, isContainerShape} from './model.js';
 import {alignNodes, connectedNodePlacement, oppositeSide} from './interactions.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
@@ -12,7 +12,34 @@ const ARRANGEMENTS = [
 const STYLE_KEYS = ['fill', 'stroke', 'textColor', 'fontSize', 'bold'];
 const PREF_KEY = 'flowline.preferences.v1';
 
-export function installEnhancements({canvas, getDoc, commit, toast, actions, copySelection, pasteSelection, icon}) {
+export function appendConnectedNode(doc, nodeId, side, shape, connectionDefaults={}) {
+  const source=doc.nodes.find(node=>node.id===nodeId);
+  if(!source||!['top','right','bottom','left'].includes(side))return null;
+  if(doc.nodes.length>=1000||doc.edges.length>=3000)throw new Error('已达到当前画布容量，请新建作品');
+  const kind=shape||(isContainerShape(source.shape)?'rect':source.shape);
+  const size=kind===source.shape?{w:source.w,h:source.h}:{};
+  const position=connectedNodePlacement(doc,nodeId,side,kind,size);
+  if(!position)throw new Error('这个方向没有足够空间，请先移动图形');
+  const node=createNode(kind,position.x,position.y,{...Object.fromEntries(STYLE_KEYS.map(key=>[key,source[key]])),...size,label:''});
+  const edge=createEdge(nodeId,node.id,{route:doc.kind==='mind'?'curve':'orthogonal',...connectionDefaults,sourceSide:side,targetSide:oppositeSide(side)});
+  doc.nodes.push(node);doc.edges.push(edge);
+  return node;
+}
+
+export function reorderSelection(doc, ids, mode) {
+  const selected=new Set(ids), before=doc.nodes.map(node=>node.id).join('\n');
+  if(mode==='front'||mode==='back'){
+    const picked=doc.nodes.filter(node=>selected.has(node.id)),rest=doc.nodes.filter(node=>!selected.has(node.id));
+    doc.nodes=mode==='front'?[...rest,...picked]:[...picked,...rest];
+  }else if(mode==='forward'){
+    for(let i=doc.nodes.length-2;i>=0;i--)if(selected.has(doc.nodes[i].id)&&!selected.has(doc.nodes[i+1].id))[doc.nodes[i],doc.nodes[i+1]]=[doc.nodes[i+1],doc.nodes[i]];
+  }else if(mode==='backward'){
+    for(let i=1;i<doc.nodes.length;i++)if(selected.has(doc.nodes[i].id)&&!selected.has(doc.nodes[i-1].id))[doc.nodes[i],doc.nodes[i-1]]=[doc.nodes[i-1],doc.nodes[i]];
+  }
+  return before!==doc.nodes.map(node=>node.id).join('\n');
+}
+
+export function installEnhancements({canvas, getDoc, commit, toast, actions, copySelection, pasteSelection, getStructureState=()=>({}), icon}) {
   let menu = null, editor = null;
   let preferences = {hoverConnect:true, smartGuides:true, grid:true};
   try { const saved = JSON.parse(localStorage.getItem(PREF_KEY)); for (const key of Object.keys(preferences)) if(typeof saved?.[key] === 'boolean') preferences[key] = saved[key]; } catch { /* Defaults are safe when settings are unavailable. */ }
@@ -83,38 +110,51 @@ export function installEnhancements({canvas, getDoc, commit, toast, actions, cop
     document.querySelectorAll('[data-action="format-painter"]').forEach(b=>{b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));});
     document.querySelector('#canvas-hint span').textContent=active?'格式刷：点击目标图形 · Esc 取消':'悬停圆点连接邻近图形 · 双击直接改字';
   }
-  function zOrder(front) {
+  function zOrder(mode) {
     if(canvas.readOnly)return;
-    const doc=getDoc(), ids=new Set(canvas.getSelection().nodes), picked=doc.nodes.filter(n=>ids.has(n.id)), rest=doc.nodes.filter(n=>!ids.has(n.id));
-    if(!picked.length)return;doc.nodes=front?[...rest,...picked]:[...picked,...rest];canvas.render();commit();
+    canvas.suspendInteractions();const doc=getDoc(),ids=descendants(doc,canvas.getSelection().nodes);
+    if(reorderSelection(doc,ids,mode)){canvas.render();commit();}
   }
   function contextMenu({clientX,clientY}) {
-    if(canvas.readOnly)return;
-    const s=canvas.getSelection(), count=s.nodes.length+s.edges.length;
-    const el=showMenu(`<div class="menu-title">${count?`已选择 ${count} 项`:'画布操作'}</div>${item('编辑文字','edit','Enter',count!==1)}${item('复制图形','copy','⌘C',!s.nodes.length)}${item('粘贴图形','paste','⌘V')}${item('复制一份','duplicate','⌘D',!s.nodes.length)}${item('格式刷','paint','',!s.nodes.length)}<div class="menu-separator"></div>${item('置于顶层','front','',!s.nodes.length)}${item('置于底层','back','',!s.nodes.length)}${s.nodes.length>1?item('对齐与排列…','arrange'):''}<div class="menu-separator"></div>${item('删除','delete','Delete',!count)}${item('适应画布','fit','F')}`,clientX,clientY);
-    el.addEventListener('click',event=>{const button=event.target.closest('[data-command]');if(!button||button.disabled)return;const command=button.dataset.command;closeMenus();
+    const s=canvas.getSelection(), count=s.nodes.length+s.edges.length,locked=canvas.readOnly,state=getStructureState();
+    const mod=/Mac|iPhone|iPad/.test(globalThis.navigator?.platform||'')?'⌘':'Ctrl+';
+    const el=showMenu(`<div class="menu-title">${count?`已选择 ${count} 项`:'画布操作'}</div>${item('编辑文字','edit','Enter',locked||count!==1)}${item('剪切','cut',mod+'X',locked||!s.nodes.length)}${item('复制','copy',mod+'C',!s.nodes.length)}${item('粘贴','paste',mod+'V',locked)}${item('复制一份','duplicate',mod+'D',locked||!s.nodes.length)}${item('向右添加下一步','continue-right','Alt+→',locked||s.nodes.length!==1)}<div class="menu-separator"></div>${item('组合','group',mod+'G',locked||!state.group)}${item('取消组合','ungroup',mod+'Shift+G',locked||!state.ungroup)}${item(state.unlock&&!state.lock?'解锁位置':'锁定位置',state.unlock&&!state.lock?'unlock':'lock',mod+'Shift+L',locked||!(state.lock||state.unlock))}${s.nodes.length>1?item('对齐与排列…','arrange','',locked):''}<div class="menu-separator"></div>${item('上移一层','forward',mod+']',locked||!s.nodes.length)}${item('下移一层','backward',mod+'[',locked||!s.nodes.length)}${item('置于顶层','front','',locked||!s.nodes.length)}${item('置于底层','back','',locked||!s.nodes.length)}${item('格式刷','paint',mod+'Shift+C',locked||!s.nodes.length)}<div class="menu-separator"></div>${item('删除','delete','Delete',locked||!count)}${item('适应画布','fit','F')}`,clientX,clientY);
+    el.addEventListener('click',async event=>{const button=event.target.closest('[data-command]');if(!button||button.disabled)return;const command=button.dataset.command;closeMenus();
+      try{
       if(command==='edit')edit({type:s.nodes.length?'node':'edge',id:s.nodes[0]||s.edges[0]});
-      else if(command==='copy'){if(copySelection())toast('已复制所选图形');}
-      else if(command==='paste')pasteSelection();else if(command==='paint')paintFormat();else if(command==='front')zOrder(true);else if(command==='back')zOrder(false);else if(command==='arrange')arrangeMenu();else actions[command]?.();
+      else if(command==='copy'){if(await copySelection())toast('已复制所选图形');}
+      else if(command==='paste')await pasteSelection();else if(command==='paint')paintFormat();else if(['front','back','forward','backward'].includes(command))zOrder(command);else if(command==='arrange')arrangeMenu();else await actions[command]?.();
+      }catch(error){toast(error.message||'操作未完成，请重试');}
     });
+  }
+  function createNext(nodeId,side,shape){
+    if(canvas.readOnly)return false;
+    finishEdit(true);canvas.suspendInteractions();
+    const node=appendConnectedNode(getDoc(),nodeId,side,shape,canvas.getConnectionDefaults?.());
+    if(!node)return false;
+    closeMenus();canvas.setSelection([node.id]);commit();
+    const {x,y,zoom}=canvas.getViewport(), rect=canvas.container.getBoundingClientRect();
+    if(node.x*zoom+x<10||node.y*zoom+y<60||(node.x+node.w)*zoom+x>rect.width-10||(node.y+node.h)*zoom+y>rect.height-60)canvas.fit();
+    edit({type:'node',id:node.id});return true;
+  }
+  function continueDrawing(side='right',{choose=false}={}){
+    if(canvas.readOnly)return false;
+    const selection=canvas.getSelection();if(selection.nodes.length!==1||selection.edges.length)return false;
+    const node=getDoc().nodes.find(node=>node.id===selection.nodes[0]);if(!node)return false;
+    try{
+      if(choose){const view=canvas.getViewport(),rect=canvas.container.getBoundingClientRect();quickAdd({nodeId:node.id,side,clientX:rect.left+view.x+(node.x+node.w/2)*view.zoom,clientY:rect.top+view.y+(node.y+node.h/2)*view.zoom});return true;}
+      return createNext(node.id,side);
+    }catch(error){toast(error.message);return false;}
   }
   function quickAdd({nodeId,side,clientX,clientY}) {
     if(canvas.readOnly)return;
-    const source=getDoc().nodes.find(n=>n.id===nodeId);if(!source)return;
+    const documentId=getDoc().id,source=getDoc().nodes.find(n=>n.id===nodeId);if(!source)return;
     const names={top:'上方',right:'右侧',bottom:'下方',left:'左侧'};
     const choices=[['rect','处理步骤'],['diamond','判断条件'],['round','开始 / 结束'],['ellipse','主题'],['document','文档'],['parallelogram','输入 / 输出'],['database','数据库'],['predefined','子流程']];
     const el=showMenu(`<div class="menu-title">向${names[side]}添加并连接</div><div class="quick-shape-grid">${choices.map(([shape,label])=>`<button type="button" role="menuitem" class="quick-shape" data-quick-shape="${shape}" aria-label="续接${label}"><svg viewBox="-8 -8 156 88" aria-hidden="true">${nodeMarkup(createNode(shape,0,0,{w:140,h:72,label:'',fill:'#f8f9ff',stroke:'#8894b9'}))}</svg><span>${label}</span></button>`).join('')}</div><p class="popover-note">自动留出间距，并连接到新图形。</p>`,clientX+10,clientY+10,'quick-add-menu');
     el.addEventListener('click',event=>{const button=event.target.closest('[data-quick-shape]');if(!button)return;
-      const doc=getDoc();if(doc.nodes.length>=1000||doc.edges.length>=3000)return toast('已达到当前画布容量，请新建文件');
-      const current=doc.nodes.find(n=>n.id===nodeId);if(!current){closeMenus();return;}
-      const position=connectedNodePlacement(doc,nodeId,side,button.dataset.quickShape);
-      if(!position)return toast('这个方向没有足够空间，请先移动图形');
-      const shape=createNode(button.dataset.quickShape,position.x,position.y,{fontSize:current.fontSize,textColor:current.textColor,bold:current.bold});
-      doc.nodes.push(shape);doc.edges.push(createEdge(nodeId,shape.id,{route:doc.kind==='mind'?'curve':'orthogonal',...canvas.getConnectionDefaults?.(),sourceSide:side,targetSide:oppositeSide(side)}));
-      closeMenus();canvas.setSelection([shape.id]);commit();
-      const {x,y,zoom}=canvas.getViewport(), rect=canvas.container.getBoundingClientRect();
-      if(shape.x*zoom+x<10||shape.y*zoom+y<60||(shape.x+shape.w)*zoom+x>rect.width-10||(shape.y+shape.h)*zoom+y>rect.height-60)canvas.fit();
-      edit({type:'node',id:shape.id});
+      if(getDoc().id!==documentId){closeMenus();return;}
+      try{createNext(nodeId,side,button.dataset.quickShape);}catch(error){toast(error.message);}
     });
   }
   function edit({type,id}) {
@@ -176,12 +216,13 @@ export function installEnhancements({canvas, getDoc, commit, toast, actions, cop
   },true);
   document.addEventListener('keydown',event=>{
     if(event.key==='Escape'){if(menu){event.preventDefault();event.stopImmediatePropagation();closeMenus({focus:true});return;}canvas.setFormatPainter(null);updatePainter();}
-    if(event.target.closest('input,textarea,select,[contenteditable="true"],.floating-menu')||document.querySelector('#modal').open)return;
+    if(event.target.isContentEditable||event.target.closest('input,textarea,select,[contenteditable="true"],.floating-menu')||document.querySelector('#modal').open)return;
     if((event.metaKey||event.ctrlKey)&&event.shiftKey&&event.key.toLowerCase()==='c'){event.preventDefault();event.stopImmediatePropagation();paintFormat();}
   },true);
   window.addEventListener('resize',()=>{closeMenus();positionEditor();});
   actions['format-painter']=paintFormat;actions.arrange=arrangeMenu;actions.preferences=preferencesMenu;
-  actions['layer-front']=()=>zOrder(true);actions['layer-back']=()=>zOrder(false);
+  actions['layer-front']=()=>zOrder('front');actions['layer-back']=()=>zOrder('back');actions['layer-forward']=()=>zOrder('forward');actions['layer-backward']=()=>zOrder('backward');
+  actions['continue-right']=()=>continueDrawing('right');
   document.querySelector('#canvas-hint span').textContent='悬停圆点连接邻近图形 · 双击直接改字';
-  return {getDraft(){const draft=JSON.parse(JSON.stringify(getDoc()));if(editor&&editor.docId===draft.id){const item=(editor.type==='node'?draft.nodes:draft.edges).find(item=>item.id===editor.id);if(item)item.label=editor.input.value;}return draft;},edit,finishEdit,positionEditor,contextMenu,quickAdd,suspend,arrange,updatePainter,closeMenus};
+  return {getDraft(){const draft=JSON.parse(JSON.stringify(getDoc()));if(editor&&editor.docId===draft.id){const item=(editor.type==='node'?draft.nodes:draft.edges).find(item=>item.id===editor.id);if(item)item.label=editor.input.value;}return draft;},edit,finishEdit,positionEditor,contextMenu,quickAdd,continueDrawing,suspend,arrange,updatePainter,closeMenus};
 }

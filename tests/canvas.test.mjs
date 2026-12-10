@@ -23,7 +23,7 @@ function harness(t) {
   t.after(() => { canvas.cancelHover(false); for (const [key, value] of Object.entries(original)) { if (value === undefined) delete globalThis[key]; else globalThis[key] = value; } });
   const move = (extra = {}) => ({ pointerType: 'mouse', buttons: 0, pointerId: 1, clientX: 168, clientY: 132, ...extra });
   const click = (extra = {}) => ({ ...move(), button: 0, target: hit, preventDefault() {}, timeStamp: 1000, ...extra });
-  return { canvas, source, target, events, move, click, leave: () => { hit = null; }, background: () => { hit = { closest: () => null, hasAttribute: () => false }; }, port: (id = source.id, side = 'right') => { hit = portHit(id, side); }, node: id => { hit = nodeHit(id); }, resize: id => { hit = { ...nodeHit(id), hasAttribute: key => key === 'data-resize', getAttribute: key => key === 'data-resize' ? id : null }; }, modal: () => { globalThis.document.querySelector = () => ({}); } };
+  return { canvas, source, target, events, move, click, leave: () => { hit = null; }, background: () => { hit = { closest: () => null, hasAttribute: () => false }; }, port: (id = source.id, side = 'right') => { hit = portHit(id, side); }, node: id => { hit = nodeHit(id); }, resize: (id, handle='se') => { hit = { ...nodeHit(id), hasAttribute: key => key === 'data-resize', getAttribute: key => key === 'data-resize' ? id : key === 'data-resize-handle' ? handle : null }; }, modal: () => { globalThis.document.querySelector = () => ({}); } };
 }
 
 test('hover creates one edge only after 700ms, preserves source selection, and never skips an already connected nearest node', t => {
@@ -648,4 +648,106 @@ test('automatic short segments and generated corners have no overlapping editing
   c.viewport.zoom=1;c.doc.edges[0].waypoints=[{x:412,y:401}];DiagramCanvas.prototype.render.call(c);
   assert.equal((c.svg.innerHTML.match(/data-edge-point=/g)||[]).length,1);
   assert.equal((c.svg.innerHTML.match(/data-edge-segment=/g)||[]).length,2);
+});
+
+const edgeHit = (id, label = false) => ({ closest: selector => selector === '[data-edge-id]' ? { getAttribute: () => id } : selector === '[data-edge-label]' && label ? {} : null, hasAttribute: () => false, getAttribute: () => null });
+const shapeGeometry = node => Object.fromEntries(['id','x','y','w','h'].map(key=>[key,node[key]]));
+const nearValue = (actual, expected) => assert.ok(Math.abs(actual-expected)<1e-6, `${actual} should equal ${expected}`);
+
+test('Shift selection toggles nodes, edges and edge labels with the same mixed-selection semantics', t => {
+  const h=harness(t),c=h.canvas;
+  c.doc.edges=[createEdge('source','target',{id:'edge-a',label:'A'}),createEdge('target','source',{id:'edge-b',label:'B'})];
+  const clickEdge=(id,label=false)=>{const click=h.click({target:edgeHit(id,label),shiftKey:true});c.pointerDown(click);c.pointerUp(click);};
+  clickEdge('edge-a');assert.deepEqual(c.getSelection(),{nodes:['source'],edges:['edge-a']});
+  clickEdge('edge-a');assert.deepEqual(c.getSelection(),{nodes:['source'],edges:[]});
+  clickEdge('edge-a');clickEdge('edge-b',true);assert.deepEqual(c.getSelection(),{nodes:['source'],edges:['edge-a','edge-b']});
+  clickEdge('edge-a',true);assert.deepEqual(c.getSelection(),{nodes:['source'],edges:['edge-b']});
+  h.node('target');c.pointerDown(h.click({shiftKey:true}));c.pointerUp(h.click({shiftKey:true}));
+  assert.deepEqual(c.getSelection(),{nodes:['source','target'],edges:['edge-b']});
+  h.node('source');c.pointerDown(h.click({shiftKey:true}));c.pointerUp(h.click({shiftKey:true}));
+  assert.deepEqual(c.getSelection(),{nodes:['target'],edges:['edge-b']});
+  assert.equal(h.events.changes,0);assert.equal(h.events.edits.length,0);
+});
+
+test('a Shift marquee extends nodes without clearing a separately selected edge', t=>{
+  const h=harness(t),c=h.canvas;c.doc.edges=[createEdge('source','target',{id:'edge'})];c.setSelection([],['edge']);
+  h.background();c.pointerDown(h.click({clientX:-10,clientY:90,shiftKey:true}));c.pointerMove(h.move({clientX:180,clientY:180,shiftKey:true}));c.pointerUp(h.click({clientX:180,clientY:180,shiftKey:true}));
+  assert.deepEqual(c.getSelection(),{nodes:['source'],edges:['edge']});
+});
+
+test('locked position still allows double-click text editing and selection, but never movement or resize',t=>{
+  const h=harness(t),c=h.canvas;h.source.locked=true;const before=JSON.stringify(c.doc);h.node('source');
+  for(const timeStamp of [1000,1200]){c.pointerDown(h.click({timeStamp}));c.pointerUp(h.click({timeStamp}));}
+  assert.deepEqual(h.events.edits,[{type:'node',id:'source'}]);assert.equal(JSON.stringify(c.doc),before);
+  c.pointerDown(h.click({timeStamp:2000}));c.pointerMove(h.move({clientX:300,clientY:300}));c.pointerUp(h.click());
+  h.resize('source');c.pointerDown(h.click());assert.equal(c.action,null);
+  assert.equal(c.resizeMarkup(),'');assert.equal(h.events.changes,0);assert.equal(JSON.stringify(c.doc),before);
+  c.setReadOnly(true);h.node('source');for(const timeStamp of [3000,3200]){c.pointerDown(h.click({timeStamp}));c.pointerUp(h.click({timeStamp}));}
+  assert.equal(h.events.edits.length,1);
+});
+
+test('eight resize handles sit outside the contour, are screen-sized, and disappear during inline edits',t=>{
+  const h=harness(t),c=h.canvas;
+  for(const zoom of [.25,2.5]){c.viewport.zoom=zoom;const markup=c.resizeMarkup();assert.equal((markup.match(/data-resize-handle=/g)||[]).length,8);assert.ok(markup.includes(`scale(${1/zoom})`));assert.ok(markup.includes('width="7"'));}
+  c.setSelection(['source','target']);assert.match(c.resizeMarkup(),/data-selection-bounds/);assert.equal((c.resizeMarkup().match(/data-resize-handle=/g)||[]).length,8);
+  c.setEditingLabel({type:'node',id:'source'});assert.equal(c.resizeMarkup(),'');c.setEditingLabel();
+  c.setReadOnly(true);assert.equal(c.resizeMarkup(),'');
+});
+
+test('north-west resize updates position and size, supports Escape rollback, and commits exactly once',t=>{
+  const h=harness(t),c=h.canvas;c.preferences.grid=false;const before=shapeGeometry(h.source);h.resize('source','nw');
+  c.pointerDown(h.click({clientX:0,clientY:100}));c.pointerMove(h.move({clientX:20,clientY:110}));
+  assert.deepEqual(shapeGeometry(h.source),{id:'source',x:20,y:110,w:148,h:54});assert.equal(h.events.changes,0);c.cancelAction();assert.deepEqual(shapeGeometry(h.source),before);
+  c.pointerDown(h.click({clientX:0,clientY:100}));c.pointerMove(h.move({clientX:20,clientY:110}));c.pointerUp(h.click({clientX:20,clientY:110}));c.pointerUp(h.click());
+  assert.deepEqual(shapeGeometry(h.source),{id:'source',x:20,y:110,w:148,h:54});assert.equal(h.events.changes,1);
+});
+
+test('precise resize follows the grid setting while Alt keeps the center and Shift the proportion',t=>{
+  const h=harness(t),c=h.canvas;c.preferences.grid=false;h.resize('source');
+  c.pointerDown(h.click({clientX:168,clientY:164}));c.pointerMove(h.move({clientX:175,clientY:171}));nearValue(h.source.w,175);nearValue(h.source.h,71);c.cancelAction();
+  c.pointerDown(h.click({clientX:168,clientY:164}));c.pointerMove(h.move({clientX:175,clientY:171,altKey:true}));nearValue(h.source.w,182);nearValue(h.source.h,78);nearValue(h.source.x+h.source.w/2,84);nearValue(h.source.y+h.source.h/2,132);c.cancelAction();
+  c.pointerDown(h.click({clientX:168,clientY:164}));c.pointerMove(h.move({clientX:208,clientY:170,shiftKey:true,altKey:true}));nearValue(h.source.w/h.source.h,168/64);nearValue(h.source.x+h.source.w/2,84);nearValue(h.source.y+h.source.h/2,132);c.cancelAction();
+  c.preferences.grid=true;c.pointerDown(h.click({clientX:168,clientY:164}));c.pointerMove(h.move({clientX:208,clientY:194}));c.pointerMove(h.move({clientX:168,clientY:164}));c.pointerUp(h.click({clientX:168,clientY:164}));
+  assert.equal(h.events.changes,0);assert.deepEqual(shapeGeometry(h.source),{id:'source',x:0,y:100,w:168,h:64});
+});
+
+test('multi-resize scales every selected node and internal bends but leaves outside nodes and bends unchanged',t=>{
+  const h=harness(t),c=h.canvas;c.preferences.grid=false;c.doc.nodes.push(createNode('rect',1000,100,{id:'outside'}));
+  c.doc.edges=[createEdge('source','target',{id:'inside',waypoints:[{x:300,y:120}],labelOffsetX:10,labelOffsetY:5}),createEdge('target','outside',{id:'outside-edge',waypoints:[{x:800,y:200}]})];
+  const before=JSON.stringify(c.doc);c.setSelection(['source','target']);h.resize('selection');
+  const begin=()=>c.pointerDown(h.click({clientX:568,clientY:164}));
+  begin();c.pointerMove(h.move({clientX:1136,clientY:228}));
+  assert.deepEqual(shapeGeometry(h.source),{id:'source',x:0,y:100,w:336,h:128});assert.deepEqual(shapeGeometry(h.target),{id:'target',x:800,y:100,w:336,h:128});
+  assert.deepEqual(c.doc.edges[0].waypoints,[{x:600,y:140}]);assert.equal(c.doc.edges[0].labelOffsetX,20);assert.equal(c.doc.edges[0].labelOffsetY,10);assert.deepEqual(c.doc.edges[1].waypoints,[{x:800,y:200}]);
+  c.cancelAction();assert.equal(JSON.stringify(c.doc),before);assert.equal(h.events.changes,0);
+  begin();c.pointerMove(h.move({clientX:1136,clientY:228}));c.pointerUp(h.click({clientX:1136,clientY:228}));assert.equal(h.events.changes,1);assert.doesNotThrow(()=>validateDiagram(c.doc));
+});
+
+test('logical group clicks and right clicks select all members while Alt selects and resizes one member',t=>{
+  const h=harness(t),c=h.canvas;h.source.groupId='logical';h.target.groupId='logical';c.setSelection();h.node('target');
+  c.pointerDown(h.click());c.pointerUp(h.click());assert.deepEqual(c.getSelection().nodes,['source','target']);
+  c.setSelection();c.contextMenu(h.click());assert.deepEqual(c.getSelection().nodes,['source','target']);
+  c.pointerDown(h.click({altKey:true}));c.pointerUp(h.click({altKey:true}));assert.deepEqual(c.getSelection().nodes,['target']);
+  c.preferences.grid=false;h.resize('target');c.pointerDown(h.click({clientX:568,clientY:164}));c.pointerMove(h.move({clientX:588,clientY:174}));c.pointerUp(h.click({clientX:588,clientY:174}));
+  nearValue(h.source.w,168);nearValue(h.target.w,188);
+});
+
+test('a logical group with a locked member cannot partially resize',t=>{
+  const h=harness(t),c=h.canvas;h.source.groupId='logical';h.target.groupId='logical';h.target.locked=true;c.setSelection(['source','target']);
+  const before=JSON.stringify(c.doc);assert.equal(c.resizeMarkup(),'');h.resize('selection');c.pointerDown(h.click());assert.equal(c.action,null);assert.equal(JSON.stringify(c.doc),before);assert.equal(h.events.changes,0);
+});
+
+test('legacy group resizing includes its children and cancellation restores their geometry',t=>{
+  const h=harness(t),c=h.canvas;c.preferences.grid=false;
+  const group=createNode('container',-20,50,{id:'legacy',w:650,h:200,isGroup:true});c.doc.nodes.unshift(group);h.source.parentId='legacy';h.target.parentId='legacy';
+  c.setSelection(['legacy']);const before=JSON.stringify(c.doc);h.resize('legacy');c.pointerDown(h.click({clientX:630,clientY:250}));c.pointerMove(h.move({clientX:1280,clientY:450}));
+  nearValue(group.w,1300);nearValue(h.source.w,336);nearValue(h.source.x,20);nearValue(h.target.x,820);c.cancelAction();assert.equal(JSON.stringify(c.doc),before);
+});
+
+test('drop respects disabled snapping and Alt without changing the selected shape type',t=>{
+  const h=harness(t),c=h.canvas;
+  const drop=altKey=>c.drop({dataTransfer:{getData:()=> 'rect'},clientX:301,clientY:259,altKey,preventDefault(){}});
+  c.preferences.grid=false;drop(false);assert.equal(c.doc.nodes.at(-1).x,217);assert.equal(c.doc.nodes.at(-1).y,227);
+  c.preferences.grid=true;drop(true);assert.equal(c.doc.nodes.at(-1).x,217);assert.equal(c.doc.nodes.at(-1).y,227);
+  drop(false);assert.equal(c.doc.nodes.at(-1).x,220);assert.equal(c.doc.nodes.at(-1).y,230);assert.equal(h.events.changes,3);
 });

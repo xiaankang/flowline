@@ -72,6 +72,57 @@ function bounds(nodes) {
   return { x: left, y: top, w: right - left, h: bottom - top };
 }
 
+/** Resize one selection as a single rectangle. Coordinates and sizes are
+ * derived from the gesture's original geometry, never the previous frame. */
+export function resizeSelectionGeometry(originals, handle, delta, { grid = false, proportional = false, centered = false, contained = [] } = {}) {
+  const nodes = originals.filter(validNode);
+  if (!nodes.length) return null;
+  const box = bounds(nodes), direction = /^(n|s|e|w|ne|nw|se|sw)$/.test(handle) ? handle : 'se';
+  const horizontal = direction.includes('e') || direction.includes('w'), vertical = direction.includes('n') || direction.includes('s');
+  const sx = direction.includes('w') ? -1 : 1, sy = direction.includes('n') ? -1 : 1;
+  let dx = Number.isFinite(delta?.x) ? delta.x : 0, dy = Number.isFinite(delta?.y) ? delta.y : 0;
+  if (grid) {
+    if (horizontal && Math.abs(dx) > EPSILON) { const edge = box.x + (sx > 0 ? box.w : 0); dx = Math.round((edge + dx) / 10) * 10 - edge; }
+    if (vertical && Math.abs(dy) > EPSILON) { const edge = box.y + (sy > 0 ? box.h : 0); dy = Math.round((edge + dy) / 10) * 10 - edge; }
+  }
+  const multiplier = centered ? 2 : 1;
+  let scaleX = horizontal ? (box.w + dx * sx * multiplier) / box.w : 1;
+  let scaleY = vertical ? (box.h + dy * sy * multiplier) / box.h : 1;
+  const lowX = Math.max(...nodes.map(node => 40 / node.w)), highX = Math.min(...nodes.map(node => 4000 / node.w));
+  const lowY = Math.max(...nodes.map(node => 24 / node.h)), highY = Math.min(...nodes.map(node => 4000 / node.h));
+  if (proportional && horizontal && vertical) {
+    const scale = Math.abs(scaleX - 1) >= Math.abs(scaleY - 1) ? scaleX : scaleY;
+    scaleX = scaleY = clamp(scale, Math.max(lowX, lowY), Math.min(highX, highY));
+  } else {
+    if (horizontal) scaleX = clamp(scaleX, lowX, highX);
+    if (vertical) scaleY = clamp(scaleY, lowY, highY);
+  }
+  const anchorX = centered ? box.x + box.w / 2 : box.x + (sx < 0 ? box.w : 0);
+  const anchorY = centered ? box.y + box.h / 2 : box.y + (sy < 0 ? box.h : 0);
+  const transform = amount => {
+    const xScale = 1 + (scaleX - 1) * amount, yScale = 1 + (scaleY - 1) * amount;
+    return { bounds: { x: anchorX + (box.x - anchorX) * xScale, y: anchorY + (box.y - anchorY) * yScale, w: box.w * xScale, h: box.h * yScale },
+      scaleX: xScale, scaleY: yScale, originalBounds: box,
+      nodes: nodes.map(node => ({ id: node.id, x: anchorX + (node.x - anchorX) * xScale, y: anchorY + (node.y - anchorY) * yScale, w: node.w * xScale, h: node.h * yScale })) };
+  };
+  const valid = result => result.nodes.every(node => Math.abs(node.x) <= LIMIT && Math.abs(node.y) <= LIMIT && node.w >= 40 - EPSILON && node.w <= 4000 + EPSILON && node.h >= 24 - EPSILON && node.h <= 4000 + EPSILON)
+    && contained.every(child => { const parent = result.nodes.find(node => node.id === child.parentId); return !parent || child.x >= parent.x + 8 - EPSILON && child.y >= parent.y + 30 - EPSILON && child.x + child.w <= parent.x + parent.w - 8 + EPSILON && child.y + child.h <= parent.y + parent.h - 8 + EPSILON; });
+  let result = transform(1);
+  if (!valid(result)) {
+    // Keep a shared scale at world/container bounds rather than independently
+    // clamping nodes and distorting the selected group's spacing.
+    let low = 0, high = 1;
+    for (let i = 0; i < 32; i++) { const mid = (low + high) / 2; if (valid(transform(mid))) low = mid; else high = mid; }
+    result = transform(low);
+  }
+  // Shared-scale arithmetic can land a few ulps beyond a strict model limit
+  // (for example 120 * (40 / 120) becomes 39.99999999999999).
+  // Remove only that boundary noise so the visible result remains saveable.
+  result.nodes = result.nodes.map(node => ({ ...node, x: clamp(node.x, -LIMIT, LIMIT), y: clamp(node.y, -LIMIT, LIMIT), w: clamp(node.w, 40, 4000), h: clamp(node.h, 24, 4000) }));
+  result.bounds = bounds(result.nodes);
+  return result;
+}
+
 /** Additional offsets for an entire moving group, without mutating any node. */
 export function smartSnap(nodes, movingIds, positions, { tolerance = 6, releaseTolerance = tolerance * 1.625, previousGuides = [], axes = ['x', 'y'] } = {}) {
   const empty = { dx: 0, dy: 0, guides: [] };
@@ -158,10 +209,13 @@ export function alignNodes(nodes, ids, mode) {
 }
 
 /** Find a nearby free location, then a bounded global fallback in dense maps. */
-export function connectedNodePlacement(doc, sourceId, side, shape = 'rect') {
+export function connectedNodePlacement(doc, sourceId, side, shape = 'rect', size = {}) {
   const nodes = (doc?.nodes || []).filter(validNode), source = nodes.find(node => node.id === sourceId);
   if (!source || !OPPOSITE[side]) return { x: 0, y: 0 };
-  const { w, h } = createNode(shape, 0, 0), horizontal = side === 'left' || side === 'right';
+  const defaults = createNode(shape, 0, 0);
+  const w = Number.isFinite(size?.w) ? clamp(size.w, 40, 4000) : defaults.w;
+  const h = Number.isFinite(size?.h) ? clamp(size.h, 24, 4000) : defaults.h;
+  const horizontal = side === 'left' || side === 'right';
   const direction = side === 'left' || side === 'top' ? -1 : 1;
   const origin = { x: source.x + (source.w - w) / 2, y: source.y + (source.h - h) / 2 };
   if (side === 'right') origin.x = source.x + source.w + 80;

@@ -1,9 +1,9 @@
 import * as Y from './vendor-yjs.js';
 import { validateDiagram } from './model.js';
 
-const NODE_FIELDS = ['shape', 'x', 'y', 'w', 'h', 'label', 'fill', 'stroke', 'textColor', 'fontSize', 'bold', 'parentId', 'locked', 'isGroup'];
+const NODE_FIELDS = ['shape', 'x', 'y', 'w', 'h', 'label', 'fill', 'stroke', 'textColor', 'fontSize', 'bold', 'parentId', 'groupId', 'locked', 'isGroup'];
 const EDGE_FIELDS = ['source', 'target', 'sourceSide', 'targetSide', 'label', 'color', 'style', 'route', 'lineWidth', 'startArrow', 'endArrow', 'waypoints', 'labelOffsetX', 'labelOffsetY', 'autoRoute', 'lineJump'];
-const OPTIONAL = new Set(['parentId','locked','isGroup','waypoints','labelOffsetX','labelOffsetY','autoRoute','lineJump']);
+const OPTIONAL = new Set(['parentId','groupId','locked','isGroup','waypoints','labelOffsetX','labelOffsetY','autoRoute','lineJump']);
 const META_FIELDS = ['version', 'id', 'name', 'kind', 'updatedAt'];
 const invalid = message => Object.assign(new Error(message || '协作图数据无效'), { code: 'collab_invalid' });
 const staleText = () => Object.assign(new Error('文字已被更新，当前输入已保留，请重新确认后提交'), { code: 'stale_text' });

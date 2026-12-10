@@ -11,7 +11,7 @@ function accountLink(value) {
 }
 
 /** Account controls have no workspace cache; the application owns all data/mode changes. */
-export function installAccountUI({ getAccount, getMode, showModal, closeModal, modalHeader, toast, onImportLocal, onExportWorkspace, onRetrySave, hasPending, getSaveState, onAccountRefresh, onBeforeSignOut, onConfigureModel }) {
+export function installAccountUI({ getAccount, getMode, showModal, closeModal, modalHeader, toast, onImportLocal, onExportWorkspace, onRetrySave, hasPending, getSaveState, onAccountRefresh, onBeforeSignOut, onSignedOut, onConfigureModel }) {
   const modal = document.querySelector('#modal');
   let panel = null, generation = 0, busy = '', error = '', notice = '';
   let members = [], membersLoaded = false, membersLoading = false, membersError = '', confirmation = null;
@@ -197,6 +197,7 @@ export function installAccountUI({ getAccount, getMode, showModal, closeModal, m
         if (link.dataset.accountNavigation === 'signout' && account()?.authProvider === 'local') {
           const result = await api('/api/auth/logout', { method: 'POST', body: {} });
           if (result?.ok !== true) throw new Error('退出未完成，请重试。');
+          onSignedOut?.(subject);
         }
         return true;
       });

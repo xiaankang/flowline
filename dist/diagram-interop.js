@@ -34,6 +34,13 @@ export function importDrawio(text,{Parser=globalThis.DOMParser,name='导入的�
     // Resolve absolute coordinates independently of XML order; reject parent cycles.
     const resolved=new Set();function resolve(id,chain=new Set()){if(resolved.has(id))return;const node=byNode.get(id);if(!node)return;if(chain.has(id)||chain.size>32)throw new Error('导入文件包含循环或过深的容器');chain.add(id);const parentId=byCell.get(id).getAttribute('parent'),parent=byNode.get(parentId);if(parent){resolve(parentId,chain);node.x+=parent.x;node.y+=parent.y;if(!isContainerShape(parent.shape)){parent.shape='container';warnings.add('包含子元素的图形已转换为容器');}node.parentId=parent.id;}resolved.add(id);chain.delete(id);}
     for(const id of byNode.keys())resolve(id);
+    // Flowline ordinary groups are exported as native, invisible draw.io groups.
+    // Remove only our marked wrapper after absolute coordinates have been resolved.
+    for(const cell of vertexCells.filter(c=>c.getAttribute('flowlineLogicalGroup')==='1')){
+      const cellId=cell.getAttribute('id'),group=byNode.get(cellId);if(!group)continue;
+      for(const node of doc.nodes)if(node.parentId===group.id){node.groupId=group.id;if(group.parentId)node.parentId=group.parentId;else delete node.parentId;}
+      doc.nodes=doc.nodes.filter(node=>node.id!==group.id);byNode.delete(cellId);
+    }
     for(const cell of cells.filter(c=>c.getAttribute('edge')==='1')){const source=byNode.get(cell.getAttribute('source')),target=byNode.get(cell.getAttribute('target'));if(!source||!target){warnings.add('未连接到图形的自由连线已跳过');continue;}const style=styleOf(cell.getAttribute('style')),geometry=child(cell,'mxGeometry'),array=geometry&&elements(geometry,'Array').find(n=>n.getAttribute('as')==='points'),parent=byNode.get(cell.getAttribute('parent'));
       const waypoints=array?elements(array,'mxPoint').map(p=>({x:number(p.getAttribute('x'),0)+(parent?.x||0),y:number(p.getAttribute('y'),0)+(parent?.y||0)})):[];
       const route=style.curved==='1'?'curve':style.edgeStyle?.includes('orthogonal')||style.edgeStyle?.includes('elbow')?'orthogonal':'straight';
@@ -45,7 +52,17 @@ export function importDrawio(text,{Parser=globalThis.DOMParser,name='导入的�
   return {documents,warnings:[...warnings]};
 }
 export function exportDrawio(input){const doc=validateDiagram(input),byId=new Map(doc.nodes.map(n=>[n.id,n])),cellIds=new Map(doc.nodes.map((n,i)=>[n.id,'node-'+i])),shapes={rect:'rounded=0',round:'rounded=1',ellipse:'ellipse',circle:'ellipse;aspect=fixed',diamond:'rhombus',database:'shape=cylinder',document:'shape=document',parallelogram:'shape=parallelogram',hexagon:'shape=hexagon',triangle:'shape=triangle',note:'shape=note',text:'text',container:'swimlane', 'swimlane-h':'swimlane;horizontal=1','swimlane-v':'swimlane;horizontal=0'},arrows={auto:'classic',none:'none',arrow:'classic',triangle:'block',open:'open',diamond:'diamond',circle:'oval'};
-  const nodes=doc.nodes.map(n=>{const parent=byId.get(n.parentId),style=`${n.isGroup?'group':shapes[n.shape]||'rounded=0'};whiteSpace=wrap;html=0;fillColor=${n.fill};strokeColor=${n.stroke};fontColor=${n.textColor};fontSize=${n.fontSize};fontStyle=${n.bold?1:0};movable=${n.locked?0:1};`;return `<mxCell id="${cellIds.get(n.id)}" value="${xml(n.label)}" style="${xml(style)}" vertex="1" parent="${cellIds.get(n.parentId)||'1'}"><mxGeometry x="${n.x-(parent?.x||0)}" y="${n.y-(parent?.y||0)}" width="${n.w}" height="${n.h}" as="geometry"/></mxCell>`;}).join('');
+  const groups=new Map(),nodeGroup=new Map();
+  for(const node of doc.nodes)if(node.groupId){const key=JSON.stringify([node.groupId,node.parentId||'']);if(!groups.has(key))groups.set(key,{id:'group-'+groups.size,parentId:node.parentId,members:[]});groups.get(key).members.push(node);}
+  const groupCells=[];
+  for(const group of groups.values()){
+    if(group.members.length<2)continue;
+    group.x=Math.min(...group.members.map(n=>n.x));group.y=Math.min(...group.members.map(n=>n.y));
+    const w=Math.max(...group.members.map(n=>n.x+n.w))-group.x,h=Math.max(...group.members.map(n=>n.y+n.h))-group.y,parent=byId.get(group.parentId);
+    for(const node of group.members)nodeGroup.set(node.id,group);
+    groupCells.push(`<mxCell id="${group.id}" value="" style="group;" flowlineLogicalGroup="1" vertex="1" parent="${cellIds.get(group.parentId)||'1'}"><mxGeometry x="${group.x-(parent?.x||0)}" y="${group.y-(parent?.y||0)}" width="${w}" height="${h}" as="geometry"/></mxCell>`);
+  }
+  const nodes=groupCells.join('')+doc.nodes.map(n=>{const group=nodeGroup.get(n.id),parent=group||byId.get(n.parentId),style=`${n.isGroup?'group':shapes[n.shape]||'rounded=0'};whiteSpace=wrap;html=0;fillColor=${n.fill};strokeColor=${n.stroke};fontColor=${n.textColor};fontSize=${n.fontSize};fontStyle=${n.bold?1:0};movable=${n.locked?0:1};`;return `<mxCell id="${cellIds.get(n.id)}" value="${xml(n.label)}" style="${xml(style)}" vertex="1" parent="${group?.id||cellIds.get(n.parentId)||'1'}"><mxGeometry x="${n.x-(parent?.x||0)}" y="${n.y-(parent?.y||0)}" width="${n.w}" height="${n.h}" as="geometry"/></mxCell>`;}).join('');
   const edges=doc.edges.map((e,i)=>{const exit=SIDE[e.sourceSide],entry=SIDE[e.targetSide],style=`${e.route==='curve'?'curved=1':e.route==='orthogonal'?'edgeStyle=orthogonalEdgeStyle':'edgeStyle=none'};html=0;strokeColor=${e.color};strokeWidth=${e.lineWidth};dashed=${e.style==='solid'?0:1};startArrow=${e.startArrow==='auto'?'none':arrows[e.startArrow]||'none'};endArrow=${e.endArrow==='auto'?(doc.kind==='mind'?'none':'classic'):arrows[e.endArrow]||'none'};exitX=${exit[0]};exitY=${exit[1]};entryX=${entry[0]};entryY=${entry[1]};jumpStyle=${e.lineJump?'arc':'none'};`;return `<mxCell id="edge-${i}" value="${xml(e.label)}" style="${xml(style)}" edge="1" source="${cellIds.get(e.source)}" target="${cellIds.get(e.target)}" parent="1"><mxGeometry relative="1" as="geometry">${e.waypoints?.length?`<Array as="points">${e.waypoints.map(p=>`<mxPoint x="${p.x}" y="${p.y}"/>`).join('')}</Array>`:''}<mxPoint x="${e.labelOffsetX||0}" y="${e.labelOffsetY||0}" as="offset"/></mxGeometry></mxCell>`;}).join('');
   return `<?xml version="1.0" encoding="UTF-8"?><mxfile host="Flowline"><diagram name="${xml(doc.name)}"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${nodes}${edges}</root></mxGraphModel></diagram></mxfile>`;
 }

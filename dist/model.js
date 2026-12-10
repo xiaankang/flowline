@@ -283,6 +283,7 @@ function color(value, fallback) {
 function nodeExtras(node) {
   const extra = {};
   if (node.parentId !== undefined && node.parentId !== '') { if(typeof node.parentId !== 'string' || node.parentId.length > 128)throw new Error('容器编号无效');extra.parentId=node.parentId; }
+  if (node.groupId !== undefined && node.groupId !== '') { if(typeof node.groupId !== 'string' || !node.groupId.trim() || node.groupId.length > 128 || /[\u0000-\u001f]/.test(node.groupId))throw new Error('组合编号无效');extra.groupId=node.groupId; }
   for(const key of ['locked','isGroup'])if(node[key]!==undefined){if(typeof node[key]!=='boolean')throw new Error('图形状态无效');if(node[key])extra[key]=true;}
   if(extra.isGroup&&!isContainerShape(node.shape))throw new Error('分组必须使用容器图形');
   return extra;

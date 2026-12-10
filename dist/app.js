@@ -22,6 +22,7 @@ import { createCollabClient } from './collab-client.js';
 import { installCollabUI } from './collab-ui.js';
 import { installDashboardUI } from './dashboard-ui.js';
 import { createLibraryClient } from './library-client.js';
+import { createGraphClipboard, createGraphFragment, insertGraphFragment } from './graph-clipboard.js';
 
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
@@ -58,6 +59,7 @@ function setWorkspaceLock(locked, message='正在确认账号和读取空间…'
   overlay.replaceChildren();overlay.hidden=!locked;
   const text=document.createElement('p');text.textContent=message;overlay.append(text);
   if(locked&&!overlay.open)overlay.showModal();else if(!locked&&overlay.open)overlay.close();
+  if(!locked)applyRoomReadOnly();
 }
 setWorkspaceLock(true);
 
@@ -69,6 +71,7 @@ let documents = [], currentId = null, storageBlocked = false, clipboard = null, 
 let doc = documents.find(d=>d.id===currentId) || createDiagram('blank');
 let enhancedUI, templateUI, aiUI, modelSettingsUI, workspaceLibraryUI, outlineUI, navigationUI, collabLibraryUI;
 let advancedUI;
+const graphClipboard=createGraphClipboard({getSubject:()=>account?.authenticated&&account.allowed?account.subject:null});
 const histories = new Map();
 function history() { if(!histories.has(doc.id)) histories.set(doc.id,{undo:[],redo:[],snapshot:JSON.stringify(doc)});return histories.get(doc.id); }
 function toast(message) {
@@ -203,7 +206,8 @@ function addShape(shape) {if(!canEdit())return;
   if(!SHAPES.includes(shape))return;
   if(doc.nodes.length>=1000)return toast('单张画布最多 1000 个图形');
   const p=canvas.centerPoint(), n=createNode(shape);
-  n.x=coord(Math.round((p.x-n.w/2)/10)*10);n.y=coord(Math.round((p.y-n.h/2)/10)*10);
+  const snap=value=>canvas.preferences.grid?Math.round(value/10)*10:value;
+  n.x=coord(snap(p.x-n.w/2));n.y=coord(snap(p.y-n.h/2));
   if(!isContainerShape(shape)){let offset=0;while(offset<200&&doc.nodes.some(item=>!isContainerShape(item.shape)&&Math.abs(item.x-n.x)<8&&Math.abs(item.y-n.y)<8)){n.x=coord(n.x+24);n.y=coord(n.y+24);offset+=24;}}
   doc.nodes.push(n);canvas.setSelection([n.id]);commit();setTool('select');
 }
@@ -231,8 +235,65 @@ function updateEdgeProperty(prop,value){if(!canEdit())return;
 }
 function selectedNodes(){const s=new Set(canvas.getSelection().nodes);return doc.nodes.filter(n=>s.has(n.id));}
 function removeSelected(){if(!canEdit())return;enhancedUI?.suspend();canvas.cancelAction();const s=canvas.getSelection(), ids=descendants(doc,s.nodes);doc.nodes=doc.nodes.filter(n=>!ids.has(n.id));doc.edges=doc.edges.filter(e=>!ids.has(e.source)&&!ids.has(e.target)&&!s.edges.includes(e.id));canvas.setSelection();commit();}
-function copySelection(){const included=descendants(doc,canvas.getSelection().nodes),nodes=doc.nodes.filter(n=>included.has(n.id));if(!nodes.length)return false;const ids=new Set(nodes.map(n=>n.id));clipboard=clone({nodes,edges:doc.edges.filter(e=>ids.has(e.source)&&ids.has(e.target))});return true;}
-function pasteSelection(){if(!canEdit())return;if(!clipboard)return toast('请先选择图形并复制');if(doc.nodes.length+clipboard.nodes.length>1000||doc.edges.length+clipboard.edges.length>3000)return toast('超出画布容量');const map=new Map(),nodes=clipboard.nodes.map(n=>{const id=uid();map.set(n.id,id);return {...clone(n),id,x:coord(n.x+30),y:coord(n.y+30)};});nodes.forEach(n=>{if(map.has(n.parentId))n.parentId=map.get(n.parentId);else delete n.parentId;});doc.nodes.push(...nodes);doc.edges.push(...clipboard.edges.map(e=>({...clone(e),id:uid(),source:map.get(e.source),target:map.get(e.target),...(e.waypoints?{waypoints:e.waypoints.map(p=>({x:coord(p.x+30),y:coord(p.y+30)}))}:{})})));clipboard.nodes=clone(nodes);clipboard.edges=clone(doc.edges.filter(e=>nodes.some(n=>n.id===e.source)&&nodes.some(n=>n.id===e.target)));canvas.setSelection(nodes.map(n=>n.id));commit();}
+function clipboardScope(){return `${account?.subject||''}:${workspaceMode}:${activeRoom?.id||''}:${doc.id}`;}
+function acceptsGraphClipboard(event){return !homeVisible&&!workspaceLocked&&!$('#modal').open&&!event?.target?.isContentEditable&&!event?.target?.closest?.('input,textarea,select,[contenteditable="true"]');}
+function copySelection({dataTransfer}={}){
+  if(homeVisible||workspaceLocked)return false;
+  enhancedUI?.suspend();canvas.cancelAction();
+  const fragment=createGraphFragment(doc,canvas.getSelection());if(!fragment)return false;
+  const result=graphClipboard.write(fragment,{dataTransfer});clipboard=null;
+  return result;
+}
+function insertClipboardFragment(fragment){
+  if(!canEdit())return false;
+  const source=JSON.stringify(fragment),scope=clipboardScope();
+  const count=clipboard?.source===source&&clipboard.scope===scope?clipboard.count+1:1;
+  const result=insertGraphFragment(doc,fragment,{offset:{x:30*count,y:30*count}});
+  doc.nodes=result.document.nodes;doc.edges=result.document.edges;
+  clipboard={source,scope,count};canvas.setSelection(result.selection);commit();return true;
+}
+async function pasteSelection({fragment}={}){
+  if(!canEdit())return false;
+  enhancedUI?.suspend();canvas.cancelAction();const scope=clipboardScope();
+  try{
+    const value=fragment||await graphClipboard.read();
+    if(scope!==clipboardScope()||!canEdit())return false;
+    if(!value){toast('剪贴板中没有图形，请先复制图形');return false;}
+    return insertClipboardFragment(value);
+  }catch(error){toast(error.message||'无法粘贴，请重新复制图形');return false;}
+}
+function duplicateSelection(){
+  if(!canEdit())return false;
+  enhancedUI?.suspend();canvas.cancelAction();
+  try{const value=createGraphFragment(doc,canvas.getSelection());return value?insertClipboardFragment(value):false;}catch(error){toast(error.message);return false;}
+}
+async function cutSelection({dataTransfer}={}){
+  if(!canEdit())return false;
+  const scope=clipboardScope();let result;
+  try{result=copySelection({dataTransfer});if(!result)return false;
+    const snapshot=JSON.stringify(doc);
+    if(!result.stored&&!await result.systemWrite){toast('无法写入剪贴板，原图形已保留');return false;}
+    if(scope!==clipboardScope()||!canEdit()||snapshot!==JSON.stringify(doc))return false;
+    const ids=new Set(result.fragment.nodes.map(node=>node.id));
+    doc.nodes=doc.nodes.filter(node=>!ids.has(node.id));doc.edges=doc.edges.filter(edge=>!ids.has(edge.source)&&!ids.has(edge.target));
+    canvas.setSelection();commit();toast('已剪切，可在其他作品中粘贴');return true;
+  }catch(error){toast(error.message);return false;}
+}
+for(const type of ['copy','cut','paste'])document.addEventListener(type,event=>{
+  if(!acceptsGraphClipboard(event))return;
+  try{
+    if(type==='paste'){
+      if(!canEdit())return;
+      const fragment=graphClipboard.readEvent(event.clipboardData);if(!fragment)return;
+      event.preventDefault();void pasteSelection({fragment});
+    }else{
+      if(!canvas.getSelection().nodes.length||type==='cut'&&!canEdit())return;
+      event.preventDefault();
+      if(type==='cut')void cutSelection({dataTransfer:event.clipboardData});
+      else if(copySelection({dataTransfer:event.clipboardData}))toast('已复制所选图形');
+    }
+  }catch(error){event.preventDefault();toast(error.message);}
+});
 function addBranch(sibling=false){if(!canEdit())return;
   const selected=selectedNodes()[0];if(!selected)return toast('先选择一个主题，再添加分支');if(doc.nodes.length>=1000||doc.edges.length>=3000)return toast('超出画布容量');
   let parent=selected;if(sibling){const edge=doc.edges.find(e=>e.target===selected.id);parent=doc.nodes.find(n=>n.id===edge?.source);if(!parent)return toast('中心主题没有同级主题，请添加子主题');}
@@ -338,7 +399,7 @@ function renderFiles(){
 
 function showExport(){showModal(modalHeader('带走你的想法','图片用于分享，JSON 用于备份和继续编辑。')+`<div class="modal-body export-grid">${[['png','PNG 图片','清晰图片，适合文档与分享','image'],['svg','SVG 矢量图','无限放大，文字与线条依然清晰','shapes'],['json','JSON 文件','完整保留图形，随时导入编辑','code'],['drawio','draw.io 文件','常用图形、分组与连线可继续编辑','shapes'],['md','Markdown 大纲','将思维导图导出为缩进大纲','text'],['editable-png','可编辑 PNG','图片内嵌完整源数据，可重新导入','image']].map(([format,title,desc,i])=>`<button class="export-option" data-export="${format}" aria-label="导出 ${title}"><span class="export-format">${icon(i)}</span><h3>${title}</h3><p>${desc}</p>${icon('download')}</button>`).join('')}</div>`,true);}
 function openEdit({type,id}){if(!canEdit())return;if(enhancedUI)return enhancedUI.edit({type,id});const item=(type==='node'?doc.nodes:doc.edges).find(n=>n.id===id);if(!item)return;showModal(modalHeader(type==='node'?'编辑图形文字':'编辑连线文字')+`<form id="edit-form"><div class="modal-body edit-text"><textarea id="edit-label" aria-label="编辑文字" maxlength="${type==='node'?2000:200}" rows="4">${esc(item.label)}</textarea><p class="muted">支持换行。按 ⌘ / Ctrl + Enter 保存。</p></div><div class="modal-footer"><button type="button" class="button" data-action="close-modal">取消</button><button type="submit" class="button primary">保存文字</button></div></form>`,true);$('#edit-label').focus();$('#edit-label').select();$('#edit-form').onsubmit=e=>{e.preventDefault();item.label=$('#edit-label').value;canvas.render();commit();closeModal();};$('#edit-label').onkeydown=e=>{if((e.metaKey||e.ctrlKey)&&e.key==='Enter'){$('#edit-form').requestSubmit();}};}
-function showHelp(){showModal(modalHeader('把想法连接起来','几个顺手的操作，让绘图更轻松。')+`<div class="modal-body help-grid">${[['选择 / 移动画布 / 连线','V / H / L'],['添加矩形 / 文字 / 便签','R / T / N'],['直接编辑文字','Enter 或双击'],['保存文字 / 换行','Enter / Shift + Enter'],['悬停邻近连接','停留 0.7 秒'],['格式刷','⇧⌘C'],['撤销 / 重做','⌘Z / ⇧⌘Z'],['复制 / 粘贴 / 复制一份','⌘C / ⌘V / ⌘D'],['全选 / 删除','⌘A / Delete'],['微调 1 px / 移动 10 px','方向键 / Shift + 方向键'],['锁定水平或垂直拖动','Shift + 拖动'],['临时自由移动','Alt + 拖动'],['添加子主题 / 同级主题','Tab / Shift + Tab'],['适应画布 / 取消选择','F / Esc'],['平移 / 缩放','空格拖动 / Ctrl + 滚轮']].map(([label,key])=>`<div class="shortcut-row"><span>${label}</span><kbd>${key}</kbd></div>`).join('')}<p class="panel-note">Windows 使用 Ctrl 代替 ⌘。悬停方向圆点会预览并自动连接邻近图形，移开取消；没有目标时点击圆点可快速续接新图形。绘图偏好中可关闭自动连线。拖动接近图形边缘或中线时自动吸附，亮色辅助线表示已对齐。按住 Shift 沿水平或垂直方向移动，Alt 暂停吸附。右键图形可调整层级。保存位置与是否保存成功，请查看文件名下方的状态。导出 JSON 可备份或换设备继续。JSON 为 Flowline 格式，不支持直接导入 ProcessOn / XMind 文件。</p></div>`,true);}
+function showHelp(){showModal(modalHeader('把想法连接起来','几个顺手的操作，让绘图更轻松。')+`<div class="modal-body help-grid">${[['选择 / 移动画布 / 连线','V / H / L'],['添加矩形 / 文字 / 便签','R / T / N'],['直接编辑文字','Enter 或双击'],['保存文字 / 换行','Enter / Shift + Enter'],['悬停邻近连接','停留 0.7 秒'],['格式刷','⇧⌘C'],['撤销 / 重做','⌘Z / ⇧⌘Z'],['剪切 / 复制 / 粘贴','⌘X / ⌘C / ⌘V'],['复制一份','⌘D'],['组合 / 取消组合','⌘G / ⇧⌘G'],['锁定 / 解锁位置','⇧⌘L'],['上移 / 下移一层','⌘] / ⌘['],['添加下一步 / 选择形状','Alt + 方向键 / Alt + Shift + 方向键'],['保持比例 / 中心缩放','Shift + 拖角点 / Alt + 拖缩放柄'],['全选 / 删除','⌘A / Delete'],['微调 1 px / 移动 10 px','方向键 / Shift + 方向键'],['锁定水平或垂直拖动','Shift + 拖动'],['临时自由移动','Alt + 拖动'],['添加子主题 / 同级主题','Tab / Shift + Tab'],['适应画布 / 取消选择','F / Esc'],['平移 / 缩放','空格拖动 / Ctrl + 滚轮']].map(([label,key])=>`<div class="shortcut-row"><span>${label}</span><kbd>${key}</kbd></div>`).join('')}<p class="panel-note">Windows 使用 Ctrl 代替 ⌘。悬停方向圆点会预览并自动连接邻近图形，移开取消；没有目标时点击圆点可快速续接新图形。绘图偏好中可关闭自动连线。拖动接近图形边缘或中线时自动吸附，亮色辅助线表示已对齐。按住 Shift 沿水平或垂直方向移动，Alt 暂停吸附。右键可剪切、组合、锁定和调整层级。普通组合不增加边框；容器从图形库单独添加。复制的图形可在同一账号的其他标签页中粘贴。保存位置与是否保存成功，请查看文件名下方的状态。导出 JSON 可备份或换设备继续。JSON 为 Flowline 格式，不支持直接导入 ProcessOn / XMind 文件。</p></div>`,true);}
 function download(blob,extension,name=doc.name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name.replace(/[\\/:*?"<>|]/g,'_')+'.'+extension;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);}
 async function exportDocument(format){try{if(typeof outlineUI!=='undefined'&&outlineUI?.hasPending()&&await outlineUI.flush()===false)return;enhancedUI?.suspend();commit();const snapshot=clone(doc);if(format==='drawio')download(new Blob([exportDrawio(snapshot)],{type:'application/xml'}),'drawio',snapshot.name);else if(format==='md')download(new Blob([exportMarkdown(snapshot)],{type:'text/markdown;charset=utf-8'}),'md',snapshot.name);else if(format==='json')download(new Blob([serializeDiagram(snapshot)],{type:'application/json'}),'json',snapshot.name);else{const svg=diagramToSvg(snapshot);if(format==='svg')download(new Blob([svg],{type:'image/svg+xml;charset=utf-8'}),'svg',snapshot.name);else{const blob=new Blob([svg],{type:'image/svg+xml;charset=utf-8'}),url=URL.createObjectURL(blob);try{const img=new Image();await new Promise((resolve,reject)=>{img.onload=resolve;img.onerror=()=>reject(new Error('图片生成失败，请尝试 SVG 导出'));img.src=url;});const factor=Math.min(2,8192/Math.max(img.width,img.height),Math.sqrt(24000000/(img.width*img.height)));const output=document.createElement('canvas');output.width=Math.max(1,Math.round(img.width*factor));output.height=Math.max(1,Math.round(img.height*factor));const ctx=output.getContext('2d');ctx.fillStyle='#ffffff';ctx.fillRect(0,0,output.width,output.height);ctx.drawImage(img,0,0,output.width,output.height);const png=await new Promise(resolve=>output.toBlob(resolve,'image/png'));if(!png)throw new Error('图片过大，请使用 SVG 导出');download(format==='editable-png'?new Blob([embedDiagramPng(new Uint8Array(await png.arrayBuffer()),snapshot)],{type:'image/png'}):png,'png',snapshot.name+(format==='editable-png'?' · 可编辑':''));}finally{URL.revokeObjectURL(url);}}}closeModal();toast(`已导出 ${format.toUpperCase()} 文件`);}catch(e){toast(e.message||'导出失败，请重试');}}
 function confirmDeleteFile(id){
@@ -361,7 +422,7 @@ function confirmDeleteFile(id){
   };
 }
 
-const actions={history:()=>activeRoom?collabLibraryUI.show('history'):workspaceLibraryUI.show('history'),trash:()=>workspaceLibraryUI.show('trash'),'save-status':showSaveStatus,'recover-collab':showLostRoomRecovery,collab:()=>collabUI.show(),'collab-files':()=>showDashboard('collab'),account:()=>accountUI.show(),'reverse-edge':reverseEdges,files:()=>showDashboard('private'),home:()=>showDashboard(),templates:showTemplates,'ai':()=>aiUI.show(),'ai-expand':()=>aiUI.show('expand'),'ai-review':()=>aiUI.show('review'),export:showExport,help:showHelp,import:()=>$('#import-file').click(),undo:()=>restore('undo'),redo:()=>restore('redo'),duplicate:()=>{if(copySelection())pasteSelection();},delete:removeSelected,connect:()=>setTool('connect'),'exit-connect':()=>setTool('select'),child:()=>addBranch(),sibling:()=>addBranch(true),layout:layoutMind,fit:()=>canvas.fit(),'zoom-in':()=>canvas.setZoom(canvas.getViewport().zoom*1.2),'zoom-out':()=>canvas.setZoom(canvas.getViewport().zoom/1.2),'zoom-reset':()=>canvas.setZoom(1),'close-modal':closeModal,'toggle-library':()=>{document.body.classList.toggle('library-open');document.body.classList.remove('inspector-open');},'toggle-inspector':()=>{document.body.classList.toggle('inspector-open');document.body.classList.remove('library-open');},'close-panels':()=>document.body.classList.remove('library-open','inspector-open')};
+const actions={history:()=>activeRoom?collabLibraryUI.show('history'):workspaceLibraryUI.show('history'),trash:()=>workspaceLibraryUI.show('trash'),'save-status':showSaveStatus,'recover-collab':showLostRoomRecovery,collab:()=>collabUI.show(),'collab-files':()=>showDashboard('collab'),account:()=>accountUI.show(),'reverse-edge':reverseEdges,files:()=>showDashboard('private'),home:()=>showDashboard(),templates:showTemplates,'ai':()=>aiUI.show(),'ai-expand':()=>aiUI.show('expand'),'ai-review':()=>aiUI.show('review'),export:showExport,help:showHelp,import:()=>$('#import-file').click(),undo:()=>restore('undo'),redo:()=>restore('redo'),duplicate:duplicateSelection,cut:cutSelection,delete:removeSelected,connect:()=>setTool('connect'),'exit-connect':()=>setTool('select'),child:()=>addBranch(),sibling:()=>addBranch(true),layout:layoutMind,fit:()=>canvas.fit(),'zoom-in':()=>canvas.setZoom(canvas.getViewport().zoom*1.2),'zoom-out':()=>canvas.setZoom(canvas.getViewport().zoom/1.2),'zoom-reset':()=>canvas.setZoom(1),'close-modal':closeModal,'toggle-library':()=>{document.body.classList.toggle('library-open');document.body.classList.remove('inspector-open');},'toggle-inspector':()=>{document.body.classList.toggle('inspector-open');document.body.classList.remove('library-open');},'close-panels':()=>document.body.classList.remove('library-open','inspector-open')};
 document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)return;if(b.dataset.action)actions[b.dataset.action]?.();else if(b.dataset.tool)setTool(b.dataset.tool==='connect'&&canvas.getTool()==='connect'?'select':b.dataset.tool);else if(b.dataset.edgePreset)applyEdgePreset(b.dataset.edgePreset);else if(b.dataset.shape)addShape(b.dataset.shape);else if(b.dataset.library)setLibrary(b.dataset.library);else if(b.dataset.fill){updateProperty('fill',b.dataset.fill);renderInspector();}else if(b.dataset.template)addDocument(b.dataset.template);else if(b.dataset.open)switchDoc(b.dataset.open);else if(b.dataset.export)exportDocument(b.dataset.export);else if(b.dataset.deleteFile)confirmDeleteFile(b.dataset.deleteFile);else if(b.dataset.copyFile){if(activeRoom){toast('请先返回私人文件再复制');return;}if(documents.length>=200)return toast('最多保存 200 份文件');const next=clone(documents.find(d=>d.id===b.dataset.copyFile));next.id=uid();next.name=next.name.slice(0,95)+' 副本';next.updatedAt=new Date().toISOString();documents.push(next);persist();showFiles();}});
 document.addEventListener('dragstart',e=>{const shape=e.target.closest('[data-shape]');if(!shape)return;e.dataTransfer.setData('application/x-flowline-shape',shape.dataset.shape);e.dataTransfer.effectAllowed='copy';setShapeDragImage(e,shape);});
 $('#inspector-content').addEventListener('change',e=>{if(e.target.dataset.prop)updateProperty(e.target.dataset.prop,e.target.value);else if(e.target.dataset.edgeProp)updateEdgeProperty(e.target.dataset.edgeProp,e.target.value);});
@@ -375,10 +436,24 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();e.stopPropagation();saveWorkspace();
 },true);
 document.addEventListener('keydown',e=>{
-  if(homeVisible||workspaceLocked||e.isComposing||e.target.closest('input,textarea,select,[contenteditable="true"],.floating-menu')||$('#modal').open)return;
-  const mod=e.metaKey||e.ctrlKey,k=e.key.toLowerCase();
-  if(mod){if(['z','y','c','v','d','a'].includes(k)){e.preventDefault();if(k==='z')restore(e.shiftKey?'redo':'undo');if(k==='y')restore('redo');if(k==='c'&&copySelection())toast('已复制所选图形');if(k==='v')pasteSelection();if(k==='d'&&copySelection())pasteSelection();if(k==='a')canvas.setSelection(doc.nodes.map(n=>n.id),doc.edges.map(n=>n.id));}return;}
-  if(e.altKey)return;
+  if(homeVisible||workspaceLocked||e.isComposing||e.target.isContentEditable||e.target.closest('input,textarea,select,[contenteditable="true"],.floating-menu')||$('#modal').open)return;
+  const mod=e.metaKey||e.ctrlKey,k=e.code==='BracketLeft'||e.key==='{'?'[':e.code==='BracketRight'||e.key==='}'?']':e.key.toLowerCase();
+  if(mod){
+    // Copy/cut/paste use the browser's clipboard events, preserving native text
+    // editing and avoiding permission prompts for ordinary keyboard paste.
+    if(['c','x','v'].includes(k))return;
+    if(['z','y','d','a','g','l','[',']'].includes(k)){
+      if(k==='l'&&!e.shiftKey)return;
+      e.preventDefault();
+      if(k==='z')restore(e.shiftKey?'redo':'undo');if(k==='y')restore('redo');if(k==='d')duplicateSelection();
+      if(k==='a')canvas.setSelection(doc.nodes.map(n=>n.id),doc.edges.map(n=>n.id));
+      if(k==='g')void actions[e.shiftKey?'ungroup':'group']?.();
+      if(k==='l')void actions['toggle-lock']?.();
+      if(k==='[')actions[e.shiftKey?'layer-back':'layer-backward']?.();
+      if(k===']')actions[e.shiftKey?'layer-front':'layer-forward']?.();
+    }return;
+  }
+  if(e.altKey){const side={ArrowUp:'top',ArrowRight:'right',ArrowDown:'bottom',ArrowLeft:'left'}[e.key];if(side){e.preventDefault();enhancedUI?.continueDrawing(side,{choose:e.shiftKey});}return;}
   if(['Delete','Backspace'].includes(e.key)){e.preventDefault();removeSelected();}else if(e.key==='Escape'){canvas.setSelection();setTool('select');document.body.classList.remove('library-open','inspector-open');}
   else if(e.key==='Enter'){const s=canvas.getSelection();if(s.nodes.length)openEdit({type:'node',id:s.nodes[0]});else if(s.edges.length)openEdit({type:'edge',id:s.edges[0]});}
   else if(e.key==='Tab'&&doc.kind==='mind'&&selectedNodes().length&&e.target.closest('#canvas')){e.preventDefault();addBranch(e.shiftKey);}
@@ -790,7 +865,7 @@ function installAccountPanel() {
     hasPending:()=>!!collab?.hasPending()||(workspaceMode==='cloud'&&(cloud.hasPending()||!!cloudLocalError)),
     onImportLocal:importLocalWorkspace,onExportWorkspace:exportWorkspace,onConfigureModel:()=>configureModel(),
     onRetrySave:async()=>{if(activeRoom){await collab.retry();toast('协作内容已同步');}else{if(cloudLocalError&&!persist())throw cloudLocalError;await cloud.retry();toast('已保存到私有云空间');}return true;},
-    onBeforeSignOut:flushBeforeLeaving,onAccountRefresh:refreshAccount});accountUI.update();
+    onBeforeSignOut:flushBeforeLeaving,onSignedOut:subject=>{graphClipboard.clear(subject);clipboard=null;},onAccountRefresh:refreshAccount});accountUI.update();
 }
 async function initializeAccount() {
   if(!accountUI)installAccountPanel();
@@ -804,6 +879,7 @@ async function refreshAccount(options={}) {
     setWorkspaceLock(true);
     try {
       const next=await fetchAccount();
+      if(old?.subject&&(!next.authenticated||next.subject!==old.subject)){graphClipboard.clear(old.subject);clipboard=null;}
       if(!next.authenticated||!next.allowed){
         const destination=signInDestination(next.signInUrl||'/auth',location.pathname+location.search+location.hash);
         const recovery=!next.authenticated||next.subject===old?.subject||next.subject===expiredAccountRecovery?.subject?captureExpiredAccountRecovery(old):null;
@@ -915,7 +991,7 @@ function showLostRoomRecovery(){
   showModal(modalHeader('未同步协作草稿','访问权限已变化，草稿只保留在当前会话；导出后可重新导入编辑。')+'<div class="modal-body"><p>原协作文件不会继续上传。先导出这份修改，避免关闭页面后丢失。</p></div><div class="modal-footer"><button class="button primary" id="export-lost-room">导出未同步草稿</button></div>',true);
   $('#export-lost-room').onclick=()=>{if(lostRoomRecovery?.subject!==account?.subject)return;const draft=lostRoomRecovery.diagram;download(new Blob([serializeDiagram(draft)],{type:'application/json'}),'json',draft.name+' · 未同步草稿');lostRoomRecovery=null;updateRecoveryEntry();closeModal();toast('已导出草稿，可从导入继续编辑');};
 }
-function canEdit() {return !homeVisible&&(!activeRoom||(['owner','editor'].includes(activeRoom.role)&&!collab?.isHistoryBusy()&&!collab?.isSnapshotBusy?.()));}
+function canEdit() {return !homeVisible&&!workspaceLocked&&(!activeRoom||(['owner','editor'].includes(activeRoom.role)&&!collab?.isHistoryBusy()&&!collab?.isSnapshotBusy?.()));}
 function applyRoomReadOnly() {
   const readOnly=!canEdit();canvas.setReadOnly(readOnly);
   $('.local-note span').innerHTML=activeRoom?'协作副本仅授权成员可访问<br>私人原件保持独立':workspaceMode==='cloud'?'文件和模板仅当前账号可访问<br>云端保存，可导出备份':'内容仅保存在当前浏览器<br>定期导出 JSON 留份备份';
@@ -1033,7 +1109,7 @@ async function importExternalDocuments(values){
   if(workspaceMode==='cloud')await cloud.flush();return true;
 }
 
-enhancedUI=installEnhancements({canvas,getDoc:()=>doc,commit,toast,actions,copySelection,pasteSelection,icon});
+enhancedUI=installEnhancements({canvas,getDoc:()=>doc,commit,toast,actions,copySelection,pasteSelection,getStructureState:()=>advancedUI?.structureState()||{},icon});
 templateUI=installTemplatePicker({storage:templateStorage,getLocation:()=>workspaceMode==='cloud'?'当前账号的云端空间':'此浏览器',getDoc:()=>doc,onCreate:createDashboardDocument,showModal,modalHeader,preview,icon,toast});
 function configureModel(options={}) {canvas.cancelAction();enhancedUI?.suspend();commit();modelSettingsUI.show(options);}
 modelSettingsUI=installModelSettingsUI({getAccount:()=>account,showModal,modalHeader,closeModal,toast});
@@ -1061,6 +1137,8 @@ collabLibraryUI=installCollabLibraryUI({getAccount:()=>account,getRoom:()=>activ
   }});
 advancedUI=installAdvancedTools({canvas,getDocument:()=>doc,getScope:()=>`${account?.subject||'local'}:${workspaceMode}:${activeRoom?.id||doc.id}`,canEdit,
   prepare:async()=>{if(await outlineUI?.flush()===false)throw new Error('请先处理未保存的大纲修改');flushEditors();},apply:applyDocumentChange,importDocuments:importExternalDocuments,showModal,closeModal,modalHeader,toast});
+for(const operation of ['group','ungroup','lock','unlock','detach'])actions[operation]=()=>advancedUI.runStructure(operation);
+actions['toggle-lock']=()=>{const state=advancedUI.structureState();return advancedUI.runStructure(state.unlock&&!state.lock?'unlock':'lock');};
 installDashboard();
 setLibrary(doc.kind);if(loadNotice)toast(loadNotice);
 initializeAccount();

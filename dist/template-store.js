@@ -47,15 +47,16 @@ function freshId(used) {
 /** Create a standalone document with no shared objects or document/graph IDs. */
 export function instantiateTemplate(diagram, { name } = {}) {
   const source = checkedDiagram(diagram);
-  const used = new Set([source.id, ...source.nodes.map(node => node.id), ...source.edges.map(edge => edge.id)]);
+  const used = new Set([source.id, ...source.nodes.map(node => node.id), ...source.nodes.map(node => node.groupId).filter(Boolean), ...source.edges.map(edge => edge.id)]);
   const id = freshId(used);
   const nodeIds = new Map(source.nodes.map(node => [node.id, freshId(used)]));
+  const groupIds = new Map([...new Set(source.nodes.map(node => node.groupId).filter(Boolean))].map(groupId => [groupId, freshId(used)]));
   return {
     ...source,
     id,
     name: name === undefined ? source.name : metadataText(name, '文件名称', 120, { required: true }),
     updatedAt: new Date().toISOString(),
-    nodes: source.nodes.map(node => ({ ...node, id: nodeIds.get(node.id), ...(node.parentId?{parentId:nodeIds.get(node.parentId)}:{}) })),
+    nodes: source.nodes.map(node => ({ ...node, id: nodeIds.get(node.id), ...(node.parentId?{parentId:nodeIds.get(node.parentId)}:{}), ...(node.groupId?{groupId:groupIds.get(node.groupId)}:{}) })),
     edges: source.edges.map(edge => ({ ...edge, id: freshId(used), source: nodeIds.get(edge.source), target: nodeIds.get(edge.target) })),
   };
 }

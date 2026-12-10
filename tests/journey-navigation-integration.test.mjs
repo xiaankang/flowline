@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { storeAiSignInDraft, consumeAiSignInDraft, AI_SIGN_IN_DRAFT_KEY } from '../dist/ai-panel.js';
+import { createGraphClipboard } from '../dist/graph-clipboard.js';
+import { createNode } from '../dist/model.js';
 
 const source = readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
 const section = (from, to) => {
@@ -20,6 +22,8 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
 // transport are adapters; routing, draft transfer and save barriers are real.
 function harness(url = 'http://localhost/?doc=private-one') {
   const storage = new Map(), assigned = [], routes = [], shown = [], notices = [], operations = [], requests = [];
+  const clipboardValues = new Map(), clipboardClears = [];
+  const clipboardStorage = { getItem: key => clipboardValues.get(key) ?? null, setItem: (key, value) => clipboardValues.set(key, value), removeItem: key => clipboardValues.delete(key) };
   const location = {};
   const navigate = value => { const next = new URL(value, location.href || 'http://localhost/'); Object.assign(location, { href: next.href, origin: next.origin, pathname: next.pathname, search: next.search, hash: next.hash }); routes.push(next.pathname + next.search + next.hash); };
   navigate(url);
@@ -47,6 +51,9 @@ function harness(url = 'http://localhost/?doc=private-one') {
     enterEditor: () => { context.homeVisible = false; context.writeViewRoute('private', context.doc.id); },
     toast: message => notices.push(message),
   });
+  context.graphClipboard = createGraphClipboard({ getSubject: () => context.account?.authenticated && context.account.allowed ? context.account.subject : null, storage: clipboardStorage, clipboard: null });
+  const clearClipboard = context.graphClipboard.clear;
+  context.graphClipboard.clear = subject => { clipboardClears.push(subject); return clearClipboard(subject); };
   context.window = { location: { assign(value) { assigned.push(value); } }, history: { replaceState(_state, _title, value) { navigate(value); }, pushState(_state, _title, value) { navigate(value); } } };
   for (const [from, to] of [
     ['function accountForNavigation()', 'async function fetchAccount('],
@@ -56,7 +63,7 @@ function harness(url = 'http://localhost/?doc=private-one') {
     ['function writeViewRoute(', 'function enterEditor('],
     ['async function showDashboard(', 'async function beforeDashboardMutation('],
   ]) vm.runInContext(section(from, to), context);
-  return { context, storage, assigned, routes, shown, notices, operations, requests, navigate };
+  return { context, storage, assigned, routes, shown, notices, operations, requests, navigate, clipboardStorage, clipboardClears };
 }
 
 test('account sign-in destination follows the current route instead of a stale account response', () => {
@@ -232,7 +239,9 @@ test('an AI refresh can join an already-running focus refresh without losing its
 
 for (const action of ['close', 'replace', 'switch-account']) {
   test(`approval cannot reopen a dismissed or unrelated AI task: ${action}`, async () => {
-    const h = harness(), c = h.context, ui = enableAccountRefresh(h), pending = deferred(), loading = deferred();
+    const h = harness(), c = h.context;
+    c.graphClipboard.write({ nodes: [createNode('rect', 0, 0, { label: 'Alice private copy' })], edges: [] });
+    const ui = enableAccountRefresh(h), pending = deferred(), loading = deferred();
     c.cloud.load = async () => { loading.resolve(); return pending.promise; };
     if (action === 'switch-account') c.fetchAccount = async () => ({ ...signedIn, subject: 'journey-bob' });
     const refreshing = c.refreshAccount({ keepAiPanel: ui.keepAiPanel }); await loading.promise;
@@ -241,6 +250,14 @@ for (const action of ['close', 'replace', 'switch-account']) {
     pending.resolve({ workspace: { documents: copy(c.documents), currentId: 'private-one', templates: [] } }); await refreshing;
     assert.equal(ui.modal.open, false); assert.ok(h.operations.includes('clear-modal'));
     assert.deepEqual(h.shown, []);
+    if (action === 'switch-account') {
+      assert.deepEqual(h.clipboardClears, ['journey-alice']);
+      assert.equal(c.graphClipboard.readLocal(), null);
+      assert.equal(createGraphClipboard({ getSubject: () => 'journey-alice', storage: h.clipboardStorage, clipboard: null }).readLocal(), null);
+    } else {
+      assert.deepEqual(h.clipboardClears, []);
+      assert.equal(c.graphClipboard.readLocal().nodes[0].label, 'Alice private copy');
+    }
   });
 }
 

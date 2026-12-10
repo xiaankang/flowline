@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { createDiagram, createNode, validateDiagram, serializeDiagram } from '../dist/model.js';
 import { validateWorkspace } from '../dist/workspace-schema.js';
+import { createGraphClipboard } from '../dist/graph-clipboard.js';
 
 const source = readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
 const section = (from, to) => {
@@ -57,6 +58,11 @@ function harness(url = 'https://flowline.test/') {
     workspaceSnapshot: () => ({ version: 1, documents: copy(c.documents), currentId: c.currentId, templates: copy(c.cloudTemplates) }),
     showModal(html) { modal.open = true; element('#modal-content').innerHTML = html; }, modalHeader: () => '', closeModal() { modal.close(); }, toast: message => notices.push(message),
   });
+  const clipboardValues = new Map(), clipboardClears = [];
+  const clipboardStore = { getItem: key => clipboardValues.get(key) ?? null, setItem: (key, value) => clipboardValues.set(key, value), removeItem: key => clipboardValues.delete(key) };
+  c.graphClipboard = createGraphClipboard({ getSubject: () => c.account?.authenticated && c.account.allowed ? c.account.subject : null, storage: clipboardStore, clipboard: null });
+  const clearClipboard = c.graphClipboard.clear;
+  c.graphClipboard.clear = subject => { clipboardClears.push(subject); clearClipboard(subject); };
   c.window = { location: { replace: value => redirects.push(value) }, addEventListener:(name, callback)=>listeners.set(name, callback) };
   for (const [from, to] of [
     ['function replaceWorkspace(', 'function accountForNavigation('],
@@ -65,7 +71,7 @@ function harness(url = 'https://flowline.test/') {
     ['function importLocalWorkspace(', 'function importWorkspaceBackup('],
   ]) vm.runInContext(section(from, to), c);
   vm.runInContext(section("window.addEventListener('beforeunload'", "window.addEventListener('online'"), c);
-  return { downloads, listeners, c, legacy, stored, reads, writes, loads, redirects, routes, queued, notices, elements, modal,
+  return { downloads, listeners, c, legacy, stored, reads, writes, loads, redirects, routes, queued, notices, elements, modal, clipboardClears, clipboardStore,
     account(value) { remote = value; }, failAccount(error) { accountError = error; }, failLoad(error) { loadError = error; }, workspace(value) { loaded = value; }, aiResets: () => aiResets,
     retry: () => element('#workspace-lock').children.find(item => item.textContent === '重新确认账号').onclick(),
   };
@@ -112,10 +118,15 @@ test('first registered account visit shows zero works and never adopts or persis
 test('a changed identity clears the previous works before the new load resolves and remains empty on failure', async () => {
   const h = harness(); h.account(member('alice')); h.workspace(h.legacy); await h.c.initializeAccount();
   assert.equal(h.c.documents.length, 1);
+  h.c.graphClipboard.write({nodes:copy(h.c.doc.nodes),edges:[]});
+  assert.equal(h.c.graphClipboard.readLocal().nodes.length, 1);
   const pending = deferred(), started = deferred(); h.account(member('bob')); h.workspace(async () => { started.resolve(); return pending.promise; });
   const refreshing = h.c.refreshAccount(); await started.promise;
   assert.equal(h.c.account.subject, 'bob'); assert.equal(h.c.workspaceLocked, true); assert.deepEqual(copy(h.c.documents), []); assert.equal(h.c.doc.nodes.length, 0);
   assert.ok(h.aiResets() > 0);
+  assert.deepEqual(h.clipboardClears, ['alice']);
+  assert.equal(createGraphClipboard({getSubject:()=> 'alice',storage:h.clipboardStore,clipboard:null}).readLocal(), null);
+  assert.equal(h.c.graphClipboard.readLocal(), null);
   pending.reject(new Error('bob workspace offline')); await assert.rejects(refreshing, /bob workspace offline/);
   assert.equal(h.c.workspaceLocked, true); assert.deepEqual(copy(h.c.documents), []);
   h.workspace(empty()); await h.retry();
@@ -125,11 +136,14 @@ test('a changed identity clears the previous works before the new load resolves 
 
 test('session expiration clears private and collaboration state before returning to login', async () => {
   const h = harness(); h.account(member('alice')); h.workspace(h.legacy); await h.c.initializeAccount();
+  h.c.graphClipboard.write({nodes:copy(h.c.doc.nodes),edges:[]});
   h.c.location.search = '?collab=shared-current'; h.c.activeRoom = { id: 'shared-current' };
   h.account({ authenticated: false, allowed: false, signInUrl: '/auth' }); await h.c.refreshAccount();
   assert.equal(h.c.workspaceLocked, true); assert.equal(h.c.activeRoom, null); assert.deepEqual(copy(h.c.documents), []);
   assert.equal(new URL(h.redirects[0], h.c.location.origin).searchParams.get('return_to'), '/?collab=shared-current');
   assert.deepEqual(h.reads, []); assert.deepEqual(h.writes, []);
+  assert.deepEqual(h.clipboardClears, ['alice']);
+  assert.equal(createGraphClipboard({getSubject:()=> 'alice',storage:h.clipboardStore,clipboard:null}).readLocal(), null);
 });
 
 test('a disabled account remains locked without showing browser works and can refresh after recovery', async () => {

@@ -105,8 +105,8 @@ for (const gesture of ['drag', 'resize']) {
       h.canvas.action = { type: 'drag', pointerId: 1, moved: true, origins: [{ id: node.id, x: node.x, y: node.y }] };
       node.x += 250; node.y += 100;
     } else {
-      h.canvas.action = { type: 'resize', pointerId: 1, moved: true, nodeId: node.id, w: node.w, h: node.h };
-      node.w += 250; node.h += 100;
+      h.canvas.action = { type: 'resize', pointerId: 1, moved: true, handle: 'nw', origins: [{ id: node.id, x: node.x, y: node.y, w: node.w, h: node.h }], edgeOrigins: [], contained: [] };
+      node.x -= 250; node.y -= 100; node.w += 250; node.h += 100;
     }
     assert.equal(h.save().prevented, true);
     h.canvas.cancelAction(); // Escape or pointer-cancel after the save.

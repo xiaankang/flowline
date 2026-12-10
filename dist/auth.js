@@ -1,3 +1,4 @@
+import { createGraphClipboard } from './graph-clipboard.js';
 /** Auth redirects are limited to application paths, including shared-document links. */
 export function safeReturnTo(value, origin) {
   if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') || /[\\\u0000-\u0020\u007f]/.test(value)) return '/';
@@ -164,7 +165,7 @@ export function installAuthPage({ document, window, fetch: request = globalThis.
       const result = await api(`/api/auth/${mode}`, body);
       if (result?.ok !== true) throw new Error('账号服务没有确认操作完成，请刷新后检查登录状态。');
       if (mode === 'password') success('密码已更新', '其他设备的登录已失效，当前设备可以继续使用。');
-      else if (mode === 'logout') window.location.replace(loginPath('logged-out'));
+      else if (mode === 'logout') {createGraphClipboard({getSubject:()=>account?.subject}).clear();window.location.replace(loginPath('logged-out'));}
       else window.location.assign(returnTo);
     } catch (error) {
       if (mode === 'password' && ((error.status === 401 && error.code === 'unauthorized') || (error.status === 409 && error.code === 'account_changed'))) {
