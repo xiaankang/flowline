@@ -48,7 +48,8 @@ jobs:
         run: docker compose -p flowline-uat down -v --remove-orphans
 
   release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 5

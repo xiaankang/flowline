@@ -228,7 +228,11 @@ test('CI release privileges are confined to the successful main-push release job
   const [testJob, releaseJob] = workflow.split('\n  release:\n');
   assert.match(testJob, /permissions:\n  contents: read/);
   assert.doesNotMatch(testJob, /contents: write|GITHUB_TOKEN:/);
-  assert.match(releaseJob, /if: github\.event_name == 'push' && github\.ref == 'refs\/heads\/main' && startsWith\(github\.event\.head_commit\.message, 'release: v'\)/);
+  // The expression contains a colon followed by a space. Keep it inside a
+  // folded YAML block: a plain unquoted scalar is rejected before any CI job runs.
+  const condition = releaseJob.match(/^    if: >-\r?\n {6}([^\r\n]+)\r?\n/m);
+  assert.ok(condition, 'release condition must use a YAML folded block');
+  assert.equal(condition[1], "github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')");
   assert.match(releaseJob, /needs: test/);
   assert.match(releaseJob, /permissions:\n      contents: write/);
   assert.match(releaseJob, /ref: \$\{\{ github\.sha \}\}/);
