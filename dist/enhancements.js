@@ -1,3 +1,4 @@
+import { branchIndex } from './diagram-navigation-model.js';
 import { descendants, movableSelection, translatedEdges } from './graph-structure.js';
 import {createNode, createEdge, nodeMarkup, nodeTextLayout, edgeGeometry, isContainerShape} from './model.js';
 import {alignNodes, connectedNodePlacement, oppositeSide} from './interactions.js';
@@ -108,7 +109,7 @@ export function installEnhancements({canvas, getDoc, commit, toast, actions, cop
   function updatePainter() {
     const active=!!canvas.getFormatPainter();
     document.querySelectorAll('[data-action="format-painter"]').forEach(b=>{b.classList.toggle('active',active);b.setAttribute('aria-pressed',String(active));});
-    document.querySelector('#canvas-hint span').textContent=active?'格式刷：点击目标图形 · Esc 取消':'悬停圆点连接邻近图形 · 双击直接改字';
+    document.querySelector('#canvas-hint span').textContent=active?'格式刷：点击目标图形 · Esc 取消':getDoc().kind==='mind'?'Tab 子主题 · Enter 同级 · 方向键切换 · 双击改字':'悬停圆点连接邻近图形 · 双击直接改字';
   }
   function zOrder(mode) {
     if(canvas.readOnly)return;
@@ -118,7 +119,9 @@ export function installEnhancements({canvas, getDoc, commit, toast, actions, cop
   function contextMenu({clientX,clientY}) {
     const s=canvas.getSelection(), count=s.nodes.length+s.edges.length,locked=canvas.readOnly,state=getStructureState();
     const mod=/Mac|iPhone|iPad/.test(globalThis.navigator?.platform||'')?'⌘':'Ctrl+';
-    const el=showMenu(`<div class="menu-title">${count?`已选择 ${count} 项`:'画布操作'}</div>${item('编辑文字','edit','Enter',locked||count!==1)}${item('剪切','cut',mod+'X',locked||!s.nodes.length)}${item('复制','copy',mod+'C',!s.nodes.length)}${item('粘贴','paste',mod+'V',locked)}${item('复制一份','duplicate',mod+'D',locked||!s.nodes.length)}${item('向右添加下一步','continue-right','Alt+→',locked||s.nodes.length!==1)}<div class="menu-separator"></div>${item('组合','group',mod+'G',locked||!state.group)}${item('取消组合','ungroup',mod+'Shift+G',locked||!state.ungroup)}${item(state.unlock&&!state.lock?'解锁位置':'锁定位置',state.unlock&&!state.lock?'unlock':'lock',mod+'Shift+L',locked||!(state.lock||state.unlock))}${s.nodes.length>1?item('对齐与排列…','arrange','',locked):''}<div class="menu-separator"></div>${item('上移一层','forward',mod+']',locked||!s.nodes.length)}${item('下移一层','backward',mod+'[',locked||!s.nodes.length)}${item('置于顶层','front','',locked||!s.nodes.length)}${item('置于底层','back','',locked||!s.nodes.length)}${item('格式刷','paint',mod+'Shift+C',locked||!s.nodes.length)}<div class="menu-separator"></div>${item('删除','delete','Delete',locked||!count)}${item('适应画布','fit','F')}`,clientX,clientY);
+    const mind=getDoc().kind==='mind', branch=branchIndex(getDoc()), topic=s.nodes.length===1&&!s.edges.length;
+    const topicItems=mind?`${item('添加子主题','child','Tab',locked||!topic)}${item('添加同级主题','sibling','Enter',locked||!topic)}${item(canvas.getCollapsed().includes(s.nodes[0])?'展开分支':'折叠分支','fold-branch',mod+'/',!topic||!branch.valid||!branch.descendants.get(s.nodes[0]))}`:'';
+    const el=showMenu(`<div class="menu-title">${count?`已选择 ${count} 项`:'画布操作'}</div>${item('编辑文字','edit',mind?'F2':'Enter',locked||count!==1)}${topicItems}${item('剪切','cut',mod+'X',locked||!s.nodes.length)}${item('复制','copy',mod+'C',!s.nodes.length)}${item('粘贴','paste',mod+'V',locked)}${item('复制一份','duplicate',mod+'D',locked||!s.nodes.length)}${mind?'':item('向右添加下一步','continue-right','Alt+→',locked||s.nodes.length!==1)}<div class="menu-separator"></div>${item('组合','group',mod+'G',locked||!state.group)}${item('取消组合','ungroup',mod+'Shift+G',locked||!state.ungroup)}${item(state.unlock&&!state.lock?'解锁位置':'锁定位置',state.unlock&&!state.lock?'unlock':'lock',mod+'Shift+L',locked||!(state.lock||state.unlock))}${s.nodes.length>1?item('对齐与排列…','arrange','',locked):''}<div class="menu-separator"></div>${item('上移一层','forward',mod+']',locked||!s.nodes.length)}${item('下移一层','backward',mod+'[',locked||!s.nodes.length)}${item('置于顶层','front','',locked||!s.nodes.length)}${item('置于底层','back','',locked||!s.nodes.length)}${item('格式刷','paint',mod+'Shift+C',locked||!s.nodes.length)}<div class="menu-separator"></div>${item(mind&&s.nodes.length?'删除分支':'删除','delete','Delete',locked||!count)}${item('适应画布','fit','F')}`,clientX,clientY);
     el.addEventListener('click',async event=>{const button=event.target.closest('[data-command]');if(!button||button.disabled)return;const command=button.dataset.command;closeMenus();
       try{
       if(command==='edit')edit({type:s.nodes.length?'node':'edge',id:s.nodes[0]||s.edges[0]});
@@ -162,14 +165,14 @@ export function installEnhancements({canvas, getDoc, commit, toast, actions, cop
     finishEdit(true);closeMenus();canvas.suspendInteractions();
     const doc=getDoc(), item=(type==='node'?doc.nodes:doc.edges).find(n=>n.id===id);if(!item)return;
     const element=document.createElement('div');element.id='inline-editor';element.className='inline-editor';
-    element.innerHTML=`<textarea aria-label="编辑文字" maxlength="${type==='node'?2000:200}" spellcheck="false"></textarea><div class="inline-editor-hint"><span>Enter 保存 · Shift + Enter 换行</span><button type="button" aria-label="保存文字" title="保存文字">${icon('check')}</button><button type="button" aria-label="取消编辑" title="取消编辑">${icon('close')}</button></div>`;
+    element.innerHTML=`<textarea aria-label="编辑文字" maxlength="${type==='node'?2000:200}" spellcheck="false"></textarea><div class="inline-editor-hint"><span>${doc.kind==='mind'&&type==='node'?'Enter 保存 · Tab 子主题 · Shift + Enter 换行':'Enter 保存 · Shift + Enter 换行'}</span><button type="button" aria-label="保存文字" title="保存文字">${icon('check')}</button><button type="button" aria-label="取消编辑" title="取消编辑">${icon('close')}</button></div>`;
     canvas.container.append(element);const input=element.querySelector('textarea');input.value=item.label;
     editor={element,input,docId:doc.id,type,id,original:item.label};canvas.setEditingLabel?.({type,id});positionEditor();
     element.addEventListener('pointerdown',event=>{event.stopPropagation();if(event.target.closest('button'))event.preventDefault();});
     element.addEventListener('wheel',event=>event.stopPropagation());
     element.querySelector('[aria-label="保存文字"]').onclick=()=>finishEdit(true);
     element.querySelector('[aria-label="取消编辑"]').onclick=()=>finishEdit(false);
-    input.addEventListener('keydown',event=>{event.stopPropagation();if(event.isComposing)return;if(event.key==='Escape'){event.preventDefault();finishEdit(false);}else if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();finishEdit(true);}});
+    input.addEventListener('keydown',event=>{event.stopPropagation();if(event.isComposing)return;if(event.key==='Escape'){event.preventDefault();finishEdit(false);}else if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();finishEdit(true);}else if(event.key==='Tab'&&!event.shiftKey&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&doc.kind==='mind'&&type==='node'&&!canvas.readOnly&&getDoc().id===doc.id){event.preventDefault();finishEdit(true);actions.child?.();}});
     input.addEventListener('input',positionEditor);
     input.addEventListener('blur',()=>{if(editor?.input===input)finishEdit(true,false);});
     input.focus({preventScroll:true});input.select();

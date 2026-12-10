@@ -46,6 +46,24 @@ export function outlineSubtree(index, id) {
   return result;
 }
 
+/** A selected mind branch includes its descendants and any owned container content. */
+export function outlineSelection(index, ids) {
+  if (!index.valid) fail('主题存在循环或多个上级，请先整理连线，再操作整支主题。');
+  const included = new Set([...ids].filter(id => index.byId.has(id))), owned = new Map();
+  for (const node of index.byId.values()) if (node.parentId) {
+    if (!owned.has(node.parentId)) owned.set(node.parentId, []);
+    owned.get(node.parentId).push(node.id);
+  }
+  const pending = [...included];
+  for (let cursor = 0; cursor < pending.length; cursor++) {
+    const id = pending[cursor];
+    for (const child of [...(index.children.get(id) || []), ...(owned.get(id) || [])]) if (!included.has(child)) {
+      included.add(child); pending.push(child);
+    }
+  }
+  return included;
+}
+
 /** Hierarchy actions arrange the forest once; text changes leave all geometry alone. */
 export function layoutOutline(document) {
   const index = buildOutlineIndex(document);

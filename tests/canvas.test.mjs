@@ -426,16 +426,54 @@ test('a diagram fitted below 20 percent stays fully visible and manual zoom does
   c.setZoom(fitted * 1.1); assert.equal(c.viewport.zoom, fitted * 1.1);
 });
 
-test('focusing a node preserves the whole-diagram zoom range until a different document is opened', t => {
+test('focusing a node keeps the current zoom and whole-diagram zoom range until a different document is opened', t => {
   const { canvas: c } = harness(t);
   c.doc.nodes = [createNode('rect', 0, 0, { id: 'first' }), createNode('rect', 0, 9000, { id: 'last' })];
   c.fit(); const fitted = c.viewport.zoom;
   assert.ok(fitted < .2);
   assert.equal(c.focusElements({ nodes: ['first'] }), true);
-  assert.ok(c.viewport.zoom > .2);
+  assert.equal(c.viewport.zoom, fitted);
   c.setZoom(fitted); assert.equal(c.viewport.zoom, fitted, 'search focus must allow zooming back out to the complete diagram');
   c.setDocument(createDiagram('blank'));
   c.setZoom(fitted); assert.equal(c.viewport.zoom, .2, 'a new document must not inherit the previous document zoom floor');
+});
+
+test('new-topic and outline focus preserve 40 and 250 percent zoom and leave already visible topics in place', t => {
+  const h=harness(t),c=h.canvas;
+  fitControls(c,{left:204,top:124,width:764,height:726},[{left:320,top:138,width:532,height:46}],[{left:785,top:794,width:165,height:39}]);
+  c.doc.kind='mind';h.source.x=80;h.source.y=100;
+  for(const zoom of [.4,2.5]){
+    c.viewport={x:20,y:50,zoom};const before=c.getViewport(),documentBefore=JSON.stringify(c.doc);
+    assert.equal(c.focusElements({nodes:['source']}),true);assert.deepEqual(c.getViewport(),before,'ordinary focus must not recenter visible content');
+    assert.deepEqual(c.getSelection(),{nodes:['source'],edges:[]});assert.equal(JSON.stringify(c.doc),documentBefore);
+    const added=createNode('rect',2400,2200,{id:`new-${zoom}`});c.doc.nodes.push(added);
+    assert.equal(c.focusElements({nodes:[added.id]}),true);assert.equal(c.viewport.zoom,zoom);
+    const screen=screenNode(c,added);assert.ok(screen.left>=220&&screen.right<=952);assert.ok(screen.top>=200&&screen.bottom<=778);
+    const reveal=c.getViewport();c.focusElements({nodes:[added.id]});assert.deepEqual(c.getViewport(),reveal,'repeated focus must not drift');
+    c.doc.nodes.pop();
+  }
+  assert.equal(h.events.changes,0);
+});
+
+test('topic focus pans only the clipped axis, clears toolbar occlusion, and preserves oversized-topic zoom',t=>{
+  const h=harness(t),c=h.canvas;
+  fitControls(c,{left:0,top:0,width:1000,height:800},[{left:200,top:14,width:600,height:46}],[{left:800,top:744,width:180,height:39}]);
+  h.source.x=100;h.source.y=100;c.viewport={x:100,y:-240,zoom:2.5};
+  c.focusElements({nodes:['source']});assert.equal(c.viewport.x,100);assert.equal(c.viewport.zoom,2.5);assert.equal(screenNode(c,h.source).top,76);
+  h.source.x=-1000;c.focusElements({nodes:['source']});assert.equal(screenNode(c,h.source).left,16);assert.equal(screenNode(c,h.source).top,76);
+  h.source.w=1000;h.source.h=900;c.focusElements({nodes:['source']});assert.equal(c.viewport.zoom,2.5);
+  const screen=screenNode(c,h.source);assert.equal((screen.left+screen.right)/2,500);assert.equal((screen.top+screen.bottom)/2,(76+728)/2);
+});
+
+test('edge and multi-node search only zoom out when necessary while explicit fit may change scale',t=>{
+  const h=harness(t),c=h.canvas;
+  c.doc.edges=[createEdge('source','target',{id:'link'})];c.viewport={x:20,y:20,zoom:.4};const before=c.getViewport();
+  c.focusElements({edges:['link']});assert.deepEqual(c.getViewport(),before);assert.deepEqual(c.getSelection(),{nodes:[],edges:['link']});
+  c.viewport.zoom=2.5;c.focusElements({edges:['link']});assert.ok(c.viewport.zoom<2.5);
+  for(const node of c.doc.nodes){const screen=screenNode(c,node);assert.ok(screen.left>=16&&screen.right<=984);assert.ok(screen.top>=16&&screen.bottom<=784);}
+  c.viewport={x:0,y:0,zoom:.4};c.focusElements({nodes:['source'],fit:true});assert.equal(c.viewport.zoom,1,'explicit fit can enlarge a small focused topic');
+  c.viewport.zoom=2.5;c.fit();assert.ok(c.viewport.zoom<=1,'fit all retains its explicit fit behavior');
+  assert.equal(h.events.changes,0);
 });
 
 test('folding removes hidden descendants from rendering, fit and selection without changing document or undo', t => {
@@ -832,4 +870,12 @@ test('drop respects disabled snapping and Alt without changing the selected shap
   c.preferences.grid=false;drop(false);assert.equal(c.doc.nodes.at(-1).x,217);assert.equal(c.doc.nodes.at(-1).y,227);
   c.preferences.grid=true;drop(true);assert.equal(c.doc.nodes.at(-1).x,217);assert.equal(c.doc.nodes.at(-1).y,227);
   drop(false);assert.equal(c.doc.nodes.at(-1).x,220);assert.equal(c.doc.nodes.at(-1).y,230);assert.equal(h.events.changes,3);
+});
+
+test('expanded branch controls are quiet until selected or hovered while collapsed counts stay visible',t=>{
+  const {canvas:c}=harness(t);c.doc.kind='mind';c.doc.edges=[createEdge('source','target')];c.collapsedNodes=new Set();
+  const visible=()=>{DiagramCanvas.prototype.render.call(c);const dom=new DOMParser().parseFromString(`<svg>${c.svg.innerHTML}</svg>`,'image/svg+xml');return Array.from(dom.getElementsByTagName('g')).find(g=>g.getAttribute('class')?.includes('canvas-fold-controls')).getAttribute('class').includes('fold-visible');};
+  c.selectedNodes.clear();assert.equal(visible(),false);c.selectedNodes.add('source');assert.equal(visible(),true);
+  c.selectedNodes.clear();c.portHoverNodeId='source';assert.equal(visible(),true);c.portHoverNodeId=null;
+  c.collapsedNodes.add('source');assert.equal(visible(),true);assert.match(c.svg.innerHTML,/aria-expanded="false"/);
 });

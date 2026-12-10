@@ -11,3 +11,8 @@
 .diagram-search-help,.diagram-search-more{margin:8px 0 0;color:#929bb0;font-size:11px;line-height:1.65}.diagram-search-help{border-top:1px solid #edf0f6;padding-top:7px}
 .canvas-fold{pointer-events:all}.canvas-fold:focus-visible{outline:none}.canvas-fold:focus-visible rect{stroke:#5264ed;stroke-width:2.5}.canvas-fold:hover rect{fill:#f2efff}
 @media(max-width:720px){.diagram-search-panel{right:10px;max-width:calc(100% - 20px);top:72px}.diagram-fold-tools{left:10px;bottom:58px}.diagram-fold-tools button{padding:5px;font-size:11px}}
+
+/* Expanded branches keep the canvas quiet until selected, hovered or focused. */
+.canvas-fold-controls:not(.fold-visible):not(:focus-within){opacity:0;pointer-events:none}
+.canvas-fold-controls:not(.fold-visible):not(:focus-within) .canvas-fold{pointer-events:none}
+.canvas-fold-controls.fold-visible,.canvas-fold-controls:focus-within{opacity:1;pointer-events:auto}

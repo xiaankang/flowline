@@ -426,12 +426,12 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
   }
   async function applySnapshot(base, next, options = {}) {
     const session = writable(), restoring = !!options.versionRestore;
-    if (session.paused) throw new CollabError('paused', restoring ? '请恢复协作连接后恢复版本' : '请恢复协作连接后应用 AI 修改');
-    session.snapshotBusy = true; emit(session, 'syncing', restoring ? '正在核对当前版本并保存恢复修改…' : '正在核对原图并保存 AI 修改…');
+    if (session.paused) throw new CollabError('paused', restoring ? '请恢复协作连接后恢复版本' : '请恢复协作连接后重试本次修改');
+    session.snapshotBusy = true; emit(session, 'syncing', restoring ? '正在核对当前版本并保存恢复修改…' : '正在核对原图并保存本次修改…');
     try {
       await flush(); await sync(session); assertActive(session); drainRemote({ force: true });
-      if (!canWrite(session.room) || session.unsyncedDraft) throw new CollabError('read_only', restoring ? '当前为只读权限，版本未恢复' : '当前为只读权限，AI 修改未应用');
-      if ((restoring && (options.revision !== session.revision || options.generation !== session.room.generation)) || JSON.stringify(snapshot(session)) !== JSON.stringify(base)) throw new CollabError('stale_snapshot', restoring ? '预览后协作图已更新，本次恢复未应用。请重新预览后重试' : '原图已被其他成员更新，AI 修改未应用。请重新生成或保存为新文件');
+      if (!canWrite(session.room) || session.unsyncedDraft) throw new CollabError('read_only', restoring ? '当前为只读权限，版本未恢复' : '当前为只读权限，本次修改未应用');
+      if ((restoring && (options.revision !== session.revision || options.generation !== session.room.generation)) || JSON.stringify(snapshot(session)) !== JSON.stringify(base)) throw new CollabError('stale_snapshot', restoring ? '预览后协作图已更新，本次恢复未应用。请重新预览后重试' : '原图已被其他成员更新，本次修改未应用。请重试');
       const candidate = new Y.Doc();
       let bytes, changes;
       try {

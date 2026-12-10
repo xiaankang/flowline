@@ -1,5 +1,6 @@
 import { clone, uid, validateDiagram } from './model.js';
 import { descendants } from './graph-structure.js';
+import { buildOutlineIndex, outlineSelection } from './outline-model.js';
 
 export const GRAPH_CLIPBOARD_MIME = 'application/x-flowline-graph+json';
 export const GRAPH_CLIPBOARD_PREFIX = 'FLOWLINE_GRAPH_V1\n';
@@ -38,10 +39,12 @@ export function validateGraphFragment(value) {
 
 // Ordinary group selection is expanded by the canvas. Keep the actual node
 // selection here so an Alt-selected member can be copied on its own. Edges
-// without both selected endpoints are deliberately excluded; no hidden nodes
-// are copied or removed by a cut operation.
+// without both selected endpoints are deliberately excluded. Mind-map topics
+// carry their complete branch, including descendants hidden by view folding.
 export function createGraphFragment(doc, selection) {
-  const included = descendants(doc, selection?.nodes || []);
+  const selected = selection?.nodes || [];
+  if (!selected.length) return null;
+  const included = doc.kind === 'mind' ? outlineSelection(buildOutlineIndex(doc), selected) : descendants(doc, selected);
   const nodes = doc.nodes.filter(node => included.has(node.id)).map(node => {
     const next = clone(node);
     if (!included.has(next.parentId)) delete next.parentId;

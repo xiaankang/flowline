@@ -132,7 +132,7 @@ export class DiagramCanvas {
     if (next.has(id)) next.delete(id); else next.add(id);
     this.setCollapsed(next, { notify: true }); return true;
   }
-  focusElements({ nodes = [], edges = [] } = {}) {
+  focusElements({ nodes = [], edges = [], fit = false } = {}) {
     this.suspendInteractions();
     const edgeSet = new Set(edges), nodeSet = new Set(nodes);
     for (const edge of this.doc.edges) if (edgeSet.has(edge.id)) { nodeSet.add(edge.source); nodeSet.add(edge.target); }
@@ -140,8 +140,25 @@ export class DiagramCanvas {
     this.setCollapsed(next, { notify: true });
     const targets = this.doc.nodes.filter(node => nodeSet.has(node.id));
     if (!targets.length) return false;
-    this.viewport = this.fittedViewport(diagramBounds(targets, 70));
-    this.fitZoomFloor = Math.min(this.fitZoomFloor ?? .2, this.viewport.zoom);
+    const bounds = diagramBounds(targets, 0), frame = this.fitFrame(), { zoom } = this.viewport;
+    // Ordinary topic navigation keeps the user's scale. A search for an edge
+    // or several nodes still needs to reveal the whole result when it cannot
+    // fit at that scale; explicit fit is available for callers that request it.
+    if (fit || targets.length > 1 && (bounds.width*zoom > frame.width || bounds.height*zoom > frame.height)) {
+      this.viewport = this.fittedViewport(diagramBounds(targets, 70));
+      this.fitZoomFloor = Math.min(this.fitZoomFloor ?? .2, this.viewport.zoom);
+    } else {
+      const revealAxis = (start, size, offset, frameStart, frameSize) => {
+        const first = start*zoom+offset, extent = size*zoom;
+        // An oversized topic cannot fit without changing zoom. Keep its center
+        // reachable instead of oscillating between its two clipped edges.
+        if (extent > frameSize) return frameStart+(frameSize-extent)/2-start*zoom;
+        if (first < frameStart) return offset+frameStart-first;
+        if (first+extent > frameStart+frameSize) return offset+frameStart+frameSize-first-extent;
+        return offset;
+      };
+      this.viewport = { x: revealAxis(bounds.x,bounds.width,this.viewport.x,frame.x,frame.width), y: revealAxis(bounds.y,bounds.height,this.viewport.y,frame.y,frame.height), zoom };
+    }
     this.setSelection(nodes, edges); this.callbacks.onViewport?.(this.getViewport()); return true;
   }
   setEditingLabel(value = null) { this.editingLabel = value; if (value) this.setPortHover(null); this.render(); }
@@ -256,6 +273,10 @@ export class DiagramCanvas {
     this.portHoverNodeId = nodeId;
     for (const ports of this.svg.querySelectorAll?.('.canvas-ports') || []) {
       ports.classList.toggle('ports-hovered', ports.closest('[data-node-id]')?.getAttribute('data-node-id') === nodeId);
+    }
+    for (const control of this.svg.querySelectorAll?.('.canvas-fold-controls') || []) {
+      const id=control.getAttribute('data-node-id');
+      control.classList.toggle('fold-visible',id===nodeId||this.selectedNodes.has(id)||this.collapsedNodes.has(id));
     }
   }
   trackPortHover(event) {
@@ -492,7 +513,7 @@ export class DiagramCanvas {
       const branchCount = view.index.descendants.get(node.id) || 0, folded = view.folded.has(node.id);
       const foldOffsetX = Math.max(16,21-node.w*zoom/2) / zoom;
       const foldControl = view.index.valid && branchCount ? `<g data-fold-node="${esc(node.id)}" class="canvas-fold" role="button" tabindex="0" aria-label="${folded ? '展开' : '折叠'} ${esc(node.label || '未命名主题')} 的分支（${branchCount} 个主题）" aria-expanded="${!folded}" transform="translate(${node.w + foldOffsetX},${-30 / zoom}) scale(${1 / zoom})" style="cursor:pointer"><rect x="-12" y="-12" width="${folded ? 44 : 24}" height="24" rx="12" fill="white" stroke="#a99de6" stroke-width="1.3"/><path d="M-4 0h8${folded ? ' M0-4v8' : ''}" fill="none" stroke="#6553c5" stroke-width="1.6" pointer-events="none"/>${folded ? `<text x="18" y="4" text-anchor="middle" font-size="10" fill="#6553c5" font-family="system-ui,sans-serif" pointer-events="none">${branchCount > 99 ? '99+' : branchCount}</text>` : ''}</g>` : '';
-      if (foldControl) foldControls.push(`<g class="canvas-node canvas-fold-controls" ${attributes}>${foldControl}</g>`);
+      if (foldControl) foldControls.push(`<g class="canvas-node canvas-fold-controls${folded || selected || this.portHoverNodeId===node.id ? ' fold-visible' : ''}" ${attributes}>${foldControl}</g>`);
       const controls = this.readOnly || this.editingLabel ? '' : `<g class="canvas-ports${connecting || this.tool === 'connect' ? ' ports-visible' : ''}${this.portHoverNodeId===node.id?' ports-hovered':''}">${ports}</g>`;
       if (isContainerShape(node.shape)) {
         containers.push(`${opening}${markup}</g>`);

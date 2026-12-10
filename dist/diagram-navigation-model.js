@@ -47,6 +47,40 @@ export function revealBranches(diagram, collapsed, nodeIds) {
   return next;
 }
 
+/** Topic navigation changes selection only; ordinary arrows never move a mind map. */
+export function navigateMindTopic(diagram, id, key, collapsed = []) {
+  const index = branchIndex(diagram), node = index.byId.get(id);
+  if (!index.valid || !node) return null;
+  const view = branchVisibility(diagram, collapsed, index);
+  if (view.hidden.has(id)) return null;
+  const parentId = index.parents.get(id), parent = index.byId.get(parentId);
+  const centerY = item => item.y + item.h / 2;
+  const sideOf = (source, target) => {
+    const distance = target.x + target.w / 2 - source.x - source.w / 2;
+    if (Math.abs(distance) > 1) return distance < 0 ? -1 : 1;
+    const edge = diagram.edges.find(edge => edge.source === source.id && edge.target === target.id);
+    if (edge?.sourceSide === 'left') return -1;
+    if (edge?.sourceSide === 'right') return 1;
+    return 1;
+  };
+  if (key === 'ArrowLeft' || key === 'ArrowRight') {
+    const side = key === 'ArrowLeft' ? -1 : 1;
+    if (parent && side === -sideOf(parent, node)) return { id: parentId };
+    const children = index.children.get(id).map(id => index.byId.get(id)).filter(child => sideOf(node, child) === side);
+    children.sort((a, b) => Math.abs(centerY(a) - centerY(node)) - Math.abs(centerY(b) - centerY(node)));
+    if (!children.length) return null;
+    return view.folded.has(id) ? { id, expand: true } : { id: children[0].id };
+  }
+  if (key === 'ArrowUp' || key === 'ArrowDown') {
+    const siblings = (parent ? index.children.get(parentId) : index.roots)
+      .map(id => index.byId.get(id)).filter(item => !view.hidden.has(item.id) && (!parent || sideOf(parent, item) === sideOf(parent, node)))
+      .sort((a, b) => centerY(a) - centerY(b));
+    const position = siblings.findIndex(item => item.id === id), next = siblings[position + (key === 'ArrowUp' ? -1 : 1)];
+    return next ? { id: next.id } : null;
+  }
+  return null;
+}
+
 const normalize = value => String(value ?? '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/gu, ' ').trim();
 export function searchDiagram(diagram, query) {
   const needle = normalize(query); if (!needle) return [];

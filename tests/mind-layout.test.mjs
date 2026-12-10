@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { createDiagram, createNode, createEdge, clone, validateDiagram, serializeDiagram, isContainerShape } from '../dist/model.js';
 import { validateWorkspace } from '../dist/workspace-schema.js';
 import { createCloudWorkspace } from '../dist/cloud-workspace.js';
+import { layoutOutline } from '../dist/outline-model.js';
 
 const app=fs.readFileSync(new URL('../dist/app.js',import.meta.url),'utf8');
 function section(from,to){const start=app.indexOf(from),end=app.indexOf(to,start);assert.ok(start>=0&&end>start);return app.slice(start,end);}
@@ -22,7 +23,7 @@ function harness(initial){
   const status={textContent:'',classList:{add(){},remove(){}}};
   const c=vm.createContext({doc,documents:[doc],histories:new Map(),activeRoom:null,canEdit:()=>true,
     workspaceMode:'local',cloudLocalError:null,accountUI:null,cloudTemplates:[],storageBlocked:false,KEY:'workspace',enhancedUI:null,
-    document:{activeElement:null},$:()=>status,clone,validateDiagram,isContainerShape,icon:()=>'',
+    document:{activeElement:null},$:()=>status,clone,validateDiagram,isContainerShape,layoutOutline,icon:()=>'',
     localStorage:{setItem:(key,value)=>stored.set(key,value)},toast:message=>notices.push(message),
     updateChrome(){},renderInspector(){},renderCloudSaveStatus(){},
     canvas:{doc,cancelAction(){},setDocument(value){this.doc=value;renders.push(value);}},
@@ -59,11 +60,27 @@ for(const kind of ['star','forest'])test(`1000-topic ${kind} layout stays inside
   assert.equal(new Set(leaves.map(n=>`${n.x}:${n.y}`)).size,leaves.length);
 });
 
-test('a cyclic mind map with disconnected branches terminates and preserves identities and labels',()=>{
-  const source=graph(30,'forest');source.edges=[createEdge('n0','n1'),createEdge('n1','n2'),createEdge('n2','n0'),createEdge('n3','n4'),createEdge('n3','n5')];
-  const h=harness(source);assert.equal(h.c.layoutMind(),true);assertBounded(h.c.doc);
-  assert.deepEqual(clone(h.c.doc.nodes.map(n=>[n.id,n.label])),source.nodes.map(n=>[n.id,n.label]));
-  assert.deepEqual(clone(h.c.doc.edges.map(e=>[e.id,e.source,e.target])),source.edges.map(e=>[e.id,e.source,e.target]));
+test('cyclic and multi-parent mind maps refuse tree layout without changing content, storage or history',()=>{
+  for(const extra of [createEdge('n2','n0'),createEdge('n0','n2')]){
+    const source=graph(4);source.edges.push(extra);const h=harness(source),before=clone(h.c.history()),saved=h.stored.get(h.c.KEY);
+    assert.equal(h.c.layoutMind(),false);assert.deepEqual(clone(h.c.doc),source);
+    assert.deepEqual(clone(h.c.history()),before);assert.equal(h.stored.get(h.c.KEY),saved);assert.equal(h.renders.length,0);
+    assert.match(h.notices.at(-1),/循环|多个上级/);
+  }
+});
+
+test('canvas tree layout reserves actual topic widths, heights and subtree space without changing text or styles',async()=>{
+  const source=graph(6,'forest');
+  Object.assign(source.nodes[0],{w:500,h:100});Object.assign(source.nodes[1],{w:640,h:240});Object.assign(source.nodes[2],{w:200,h:240});
+  source.nodes[3].h=360;source.nodes[4].label='保留\n多行主题';source.nodes[4].fill='#fff4df';
+  source.edges=[createEdge('n0','n1'),createEdge('n0','n2'),createEdge('n1','n3'),createEdge('n1','n4')];
+  const h=harness(source),c=h.c;assert.equal(c.layoutMind(),true);assertBounded(c.doc);
+  for(const [i,a]of c.doc.nodes.entries())for(const b of c.doc.nodes.slice(i+1))assert.ok(a.x+a.w<=b.x||b.x+b.w<=a.x||a.y+a.h<=b.y||b.y+b.h<=a.y,`${a.id} overlaps ${b.id}`);
+  for(const edge of c.doc.edges){const parent=c.doc.nodes.find(n=>n.id===edge.source),child=c.doc.nodes.find(n=>n.id===edge.target);assert.ok(child.x>=parent.x+parent.w+100);}
+  const editable=node=>Object.fromEntries(Object.entries(node).filter(([key])=>!['x','y'].includes(key)));
+  assert.deepEqual(clone(c.doc.nodes.map(editable)),source.nodes.map(editable));
+  assert.equal(c.history().undo.length,1);assert.deepEqual(JSON.parse(h.stored.get(c.KEY)).documents[0],clone(c.doc));
+  await c.restore('undo');assert.deepEqual(clone(c.doc),source);
 });
 
 test('storage failure preserves the original diagram, canvas, undo/redo and saved bytes without success toast',()=>{

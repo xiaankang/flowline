@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { installEnhancements } from '../dist/enhancements.js';
 import { createDiagram, createNode } from '../dist/model.js';
 
-function harness(t, shape = 'circle', overrides = {}) {
+function harness(t, shape = 'circle', overrides = {}, kind = 'flow') {
   const listeners = new Map(), created = [], commits = [], visible = [], field = { value: '' };
   let doc = createDiagram('blank'), viewport = { x: 50, y: 40, zoom: 1 };
   const node = createNode(shape, 100, 120, overrides); doc.nodes.push(node);
@@ -29,7 +29,8 @@ function harness(t, shape = 'circle', overrides = {}) {
     setEditingLabel(value) { visible.push(value); }, getSelection: () => ({ nodes: [node.id], edges: [] }),
     getViewport: () => viewport, container: { append() {}, getBoundingClientRect: () => ({ width: 1000, height: 800 }) },
   };
-  const ui = installEnhancements({ canvas, getDoc: () => doc, commit: () => commits.push(node.label), toast() {}, actions: {}, icon: () => '' });
+  doc.kind=kind; const actions={child:()=>commits.push('add-child')};
+  const ui = installEnhancements({ canvas, getDoc: () => doc, commit: () => commits.push(node.label), toast() {}, actions, icon: () => '' });
   const key = (name, extra = {}) => created.at(-1).input.listeners.keydown({ key: name, preventDefault() {}, stopPropagation() {}, ...extra });
   return { ui, node, canvas, commits, visible, field, created, key, viewport: value => { viewport = value; ui.positionEditor(); }, switchDoc() { doc = createDiagram('blank'); ui.positionEditor(); } };
 }
@@ -77,4 +78,13 @@ test('document switches and permission changes never commit an obsolete inline d
   h.canvas.readOnly = false; h.ui.edit({ type: 'node', id: h.node.id });
   h.created.at(-1).input.value = '旧文件草稿'; h.switchDoc();
   assert.equal(h.node.label, '圆形'); assert.equal(h.commits.length, 0); assert.equal(h.visible.at(-1), null);
+});
+
+for (const kind of ['flow','mind']) test(`${kind} inline Tab preserves native focus except unmodified mind child creation`, t => {
+  const h=harness(t,'round',{},kind);h.ui.edit({type:'node',id:h.node.id});
+  h.created.at(-1).input.value='真实主题';
+  for(const modifiers of [{shiftKey:true},{ctrlKey:true},{metaKey:true},{altKey:true},{isComposing:true}])h.key('Tab',modifiers);
+  assert.deepEqual(h.commits,[]);
+  h.key('Tab');assert.deepEqual(h.commits,kind==='mind'?['真实主题','add-child']:[]);
+  if(kind==='mind')assert.match(h.created.at(-1).wrapper.innerHTML,/Tab 子主题/);
 });

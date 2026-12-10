@@ -1,12 +1,63 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { branchIndex, branchVisibility, revealBranches, searchDiagram, createFoldStateStore } from '../dist/diagram-navigation-model.js';
+import { branchIndex, branchVisibility, revealBranches, searchDiagram, createFoldStateStore, navigateMindTopic } from '../dist/diagram-navigation-model.js';
 import { installDiagramNavigation } from '../dist/diagram-navigation.js';
 import { createDiagram, createNode, createEdge, diagramToSvg } from '../dist/model.js';
 
 function fixture() {
   return { ...createDiagram('blank'), kind: 'mind', id: 'tree', nodes: ['root', 'a', 'b', 'aa', 'aaa'].map((id, i) => createNode('rect', i * 250, 100, { id, label: id === 'aaa' ? '深层伏笔' : id })), edges: [['root', 'a'], ['root', 'b'], ['a', 'aa'], ['aa', 'aaa']].map(([source, target], i) => createEdge(source, target, { id: `edge-${i}`, label: i === 3 ? '伏笔回收' : '' })) };
 }
+
+function navigationFixture() {
+  const positions=[['root',0,100,80],['right-up',300,-100,40],['right-mid',300,100,80],['right-low',300,300,40],['left-up',-300,-100,40],['left-mid',-300,100,80],['left-low',-300,300,40],['right-child',600,140,40],['left-child',-600,140,40]];
+  return {...createDiagram('blank'),kind:'mind',nodes:positions.map(([id,x,y,h])=>createNode('rect',x,y,{id,w:100,h})),edges:[['root','right-low'],['root','left-mid'],['root','right-up'],['left-mid','left-child'],['root','right-mid'],['root','left-low'],['root','left-up'],['right-mid','right-child']].map(([source,target])=>createEdge(source,target,{sourceSide:target.startsWith('left')?'left':'right',targetSide:target.startsWith('left')?'right':'left'}))};
+}
+
+test('topic arrows follow mirrored parent and child directions and choose the closest visible branch',()=>{
+  const doc=navigationFixture(),before=JSON.stringify(doc);
+  for(const [id,key,next]of [['root','ArrowRight','right-mid'],['root','ArrowLeft','left-mid'],['right-mid','ArrowLeft','root'],['right-mid','ArrowRight','right-child'],['left-mid','ArrowRight','root'],['left-mid','ArrowLeft','left-child']])assert.deepEqual(navigateMindTopic(doc,id,key),{id:next});
+  assert.equal(navigateMindTopic(doc,'right-child','ArrowRight'),null);assert.equal(navigateMindTopic(doc,'left-child','ArrowLeft'),null);
+  assert.equal(JSON.stringify(doc),before);
+});
+
+test('vertical topic navigation uses visual sibling order without crossing the opposite branch',()=>{
+  const doc=navigationFixture(),before=JSON.stringify(doc);
+  for(const side of ['left','right']){
+    assert.deepEqual(navigateMindTopic(doc,`${side}-mid`,'ArrowUp'),{id:`${side}-up`});
+    assert.deepEqual(navigateMindTopic(doc,`${side}-mid`,'ArrowDown'),{id:`${side}-low`});
+    assert.equal(navigateMindTopic(doc,`${side}-up`,'ArrowUp'),null);assert.equal(navigateMindTopic(doc,`${side}-low`,'ArrowDown'),null);
+  }
+  assert.equal(JSON.stringify(doc),before);
+});
+
+test('outward navigation expands a folded branch before entering it and never selects a hidden topic',()=>{
+  const doc=navigationFixture(),folded=new Set(['right-mid','left-mid']),before=JSON.stringify(doc);
+  assert.deepEqual(navigateMindTopic(doc,'right-mid','ArrowRight',folded),{id:'right-mid',expand:true});
+  assert.deepEqual(navigateMindTopic(doc,'left-mid','ArrowLeft',folded),{id:'left-mid',expand:true});
+  assert.deepEqual(navigateMindTopic(doc,'left-mid','ArrowRight',folded),{id:'root'});
+  assert.equal(navigateMindTopic(doc,'right-child','ArrowLeft',folded),null);
+  assert.deepEqual([...folded],['right-mid','left-mid']);assert.equal(JSON.stringify(doc),before);
+  folded.delete('right-mid');assert.deepEqual(navigateMindTopic(doc,'right-mid','ArrowRight',folded),{id:'right-child'});
+});
+
+test('moving a topic across its parent changes arrow navigation even when stored connector sides are unchanged',()=>{
+  const doc=navigationFixture(),moved=doc.nodes.find(node=>node.id==='right-child');moved.x=-600;
+  assert.deepEqual(navigateMindTopic(doc,'right-mid','ArrowLeft'),{id:'root'},'the inward arrow still reaches the parent');
+  assert.deepEqual(navigateMindTopic(doc,'right-child','ArrowRight'),{id:'right-mid'},'the child returns toward its visually right-hand parent');
+  // A root has no competing inward direction, so its moved child is reachable on the new side.
+  const root=doc.nodes.find(node=>node.id==='root'),branch=doc.nodes.find(node=>node.id==='right-mid');branch.x=-300;branch.y=root.y;
+  doc.edges=doc.edges.filter(edge=>edge.source!=='root'||edge.target==='right-mid');
+  assert.deepEqual(navigateMindTopic(doc,'root','ArrowLeft'),{id:'right-mid'});assert.equal(navigateMindTopic(doc,'root','ArrowRight'),null);
+});
+
+test('coincident topic centers use connector direction and invalid graphs safely ignore navigation',()=>{
+  const doc={...createDiagram('blank'),kind:'mind',nodes:[createNode('rect',0,0,{id:'parent'}),createNode('rect',0,100,{id:'child'})],edges:[createEdge('parent','child',{sourceSide:'left',targetSide:'right'})]};
+  assert.deepEqual(navigateMindTopic(doc,'parent','ArrowLeft'),{id:'child'});assert.deepEqual(navigateMindTopic(doc,'child','ArrowRight'),{id:'parent'});
+  assert.equal(navigateMindTopic(doc,'missing','ArrowRight'),null);assert.equal(navigateMindTopic(doc,'parent','Enter'),null);
+  for(const mutate of [d=>{d.kind='flow';},d=>d.edges.push(createEdge('child','parent')),d=>d.edges.push(createEdge('parent','child'))]){
+    const invalid=structuredClone(doc);mutate(invalid);const before=JSON.stringify(invalid);assert.equal(navigateMindTopic(invalid,'parent','ArrowLeft'),null);assert.equal(JSON.stringify(invalid),before);
+  }
+});
 
 test('nested folding filters descendants and their edges without altering editable or exported content', () => {
   const doc = fixture(), snapshot = JSON.stringify(doc), view = branchVisibility(doc, ['a', 'aa']);

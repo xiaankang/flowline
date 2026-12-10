@@ -2,8 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
-import { createDiagram, createNode, createEdge, clone } from '../dist/model.js';
+import { createDiagram, createNode, createEdge, clone, validateDiagram } from '../dist/model.js';
 import { createGraphClipboard, createGraphFragment, insertGraphFragment } from '../dist/graph-clipboard.js';
+import { descendants } from '../dist/graph-structure.js';
+import { buildOutlineIndex, outlineSelection } from '../dist/outline-model.js';
 
 const source = readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
 const section = (from, to, text = source) => {
@@ -21,6 +23,11 @@ const fixture = () => {
   doc.edges = [createEdge('first', 'second', { id: 'edge' })];
   return doc;
 };
+const mindFixture = () => ({ ...createDiagram('blank-mind'),
+  nodes: ['root','branch','leaf','sibling'].map((id,index)=>createNode('round',index*220,0,{id,label:id})),
+  edges: [createEdge('root','branch',{id:'root-branch'}),createEdge('branch','leaf',{id:'branch-leaf'}),createEdge('root','sibling',{id:'root-sibling'})],
+});
+function useMind(h){h.c.doc=mindFixture();h.c.documents=[h.c.doc];h.c.history().snapshot=JSON.stringify(h.c.doc);h.select({nodes:['branch'],edges:[]});return h;}
 
 function target(tag = 'canvas', editing = false) {
   const value = { tagName: tag.toUpperCase(), isContentEditable: editing !== false,
@@ -41,17 +48,21 @@ function harness({ storage = memoryStorage(), browserClipboard = null, account =
   const c = vm.createContext({
     account: { subject: account, authenticated: true, allowed: true }, workspaceMode: 'cloud', activeRoom: null, doc: fixture(), clipboard: null,
     homeVisible: false, workspaceLocked: false, JSON, Promise,
-    createGraphFragment, insertGraphFragment,
+    createGraphFragment, insertGraphFragment, validateDiagram, descendants, buildOutlineIndex, outlineSelection,
     enhancedUI: { suspend() {} },
     collab: { isHistoryBusy: () => historyBusy, isSnapshotBusy: () => snapshotBusy },
-    canvas: { cancelAction() {}, getSelection: () => clone(selection), setSelection: (nodes = [], edges = []) => { selection = { nodes: [...nodes], edges: [...edges] }; } },
+    canvas: { cancelAction() {}, setDocument() {}, getSelection: () => clone(selection), setSelection: (nodes = [], edges = []) => { selection = { nodes: [...nodes], edges: [...edges] }; } },
     document: { addEventListener: (name, handler) => handlers.set(name, handler) },
     $: selector => { assert.equal(selector, '#modal'); return modal; },
     toast: message => notices.push(message), commit: () => commits.push(clone(c.doc)),
+    persist: () => { commits.push(clone(c.doc)); return true; }, commitRoom: () => { commits.push(clone(c.doc)); return true; },
+    updateChrome() {}, renderInspector() {},
   });
+  c.documents=[c.doc];const history={undo:[],redo:[],snapshot:JSON.stringify(c.doc)};c.history=()=>history;
   c.graphClipboard = createGraphClipboard({ getSubject: () => c.account?.authenticated && c.account.allowed ? c.account.subject : null, storage, clipboard: browserClipboard });
   vm.runInContext(section('function canEdit()', 'function applyRoomReadOnly()'), c);
-  vm.runInContext(section('function clipboardScope()', 'function addBranch('), c);
+  vm.runInContext(section('function removeSelected(', 'function clipboardScope()'), c);
+  vm.runInContext(section('function clipboardScope()', 'async function addBranch('), c);
   return { c, commits, notices, modal, storage, select: value => { selection = value; }, selection: () => clone(selection),
     historyBusy: value => { historyBusy = value; }, snapshotBusy: value => { snapshotBusy = value; },
     event(type, { dataTransfer = transfer(), element = target() } = {}) {
@@ -157,6 +168,54 @@ test('duplicate is synchronous and independent of system clipboard permissions o
   const h = harness({ browserClipboard: { readText() { reads++; throw new Error('must not read'); }, writeText() { writes++; throw new Error('must not write'); } } });
   assert.equal(h.c.duplicateSelection(), true); assert.equal(h.c.doc.nodes.length, 4); assert.equal(h.commits.length, 1);
   assert.equal(reads, 0); assert.equal(writes, 0); assert.equal(h.c.doc.nodes[2].x, 130);
+});
+
+test('copy and paste transfer the complete mind branch across tabs while excluding its former parent and siblings',()=>{
+  const a=useMind(harness()),b=harness({storage:a.storage}),data=transfer(),original=clone(a.c.doc);
+  a.event('copy',{dataTransfer:data});const fragment=a.c.graphClipboard.readEvent(data);
+  assert.deepEqual(fragment.nodes.map(n=>n.id),['branch','leaf']);assert.deepEqual(fragment.edges.map(e=>e.id),['branch-leaf']);
+  b.c.doc={...createDiagram('blank-mind'),nodes:[],edges:[]};b.event('paste',{dataTransfer:data});
+  assert.deepEqual(b.c.doc.nodes.map(n=>n.label),['branch','leaf']);assert.equal(b.c.doc.edges.length,1);assert.equal(buildOutlineIndex(b.c.doc).roots.length,1);assert.equal(buildOutlineIndex(b.c.doc).valid,true);
+  assert.ok(b.c.doc.nodes.every(n=>!['branch','leaf'].includes(n.id)));assert.deepEqual(a.c.doc,original);assert.equal(b.commits.length,1);
+});
+
+test('duplicate and cut use the same complete mind-branch closure and preserve unrelated topics',async()=>{
+  const duplicate=useMind(harness()),original=clone(duplicate.c.doc);assert.equal(duplicate.c.duplicateSelection(),true);
+  assert.deepEqual(duplicate.c.doc.nodes.slice(0,4),original.nodes);assert.deepEqual(duplicate.c.doc.nodes.slice(4).map(n=>n.label),['branch','leaf']);assert.equal(duplicate.c.doc.edges.length,4);assert.equal(buildOutlineIndex(duplicate.c.doc).valid,true);assert.equal(duplicate.commits.length,1);
+  const cut=useMind(harness()),data=transfer();assert.equal(await cut.c.cutSelection({dataTransfer:data}),true);
+  assert.deepEqual(cut.c.doc.nodes.map(n=>n.id),['root','sibling']);assert.deepEqual(cut.c.doc.edges.map(e=>e.id),['root-sibling']);
+  assert.deepEqual(cut.c.graphClipboard.readEvent(data).nodes.map(n=>n.id),['branch','leaf']);assert.deepEqual(cut.selection().nodes,['root']);assert.equal(cut.commits.length,1);
+});
+
+test('delayed branch cut preserves collaborator edits and newly attached descendants instead of deleting uncopied content',async()=>{
+  for(const change of ['label','child','relation','edge-label']){
+    const wait=deferred(),h=useMind(harness({storage:null,browserClipboard:{writeText:()=>wait.promise}}));h.c.activeRoom={id:'room',role:'editor'};
+    const pending=h.c.cutSelection();
+    if(change==='label')h.c.doc.nodes.find(n=>n.id==='leaf').label='同伴更新的子主题';
+    if(change==='child'){h.c.doc.nodes.push(createNode('round',600,100,{id:'new-child'}));h.c.doc.edges.push(createEdge('leaf','new-child'));}
+    if(change==='relation')h.c.doc.edges.find(e=>e.id==='branch-leaf').source='sibling';
+    if(change==='edge-label')h.c.doc.edges.find(e=>e.id==='branch-leaf').label='同伴更新的关系';
+    const latest=clone(h.c.doc);wait.resolve();assert.equal(await pending,false);assert.deepEqual(h.c.doc,latest);assert.equal(h.commits.length,0);assert.match(h.notices.at(-1),/画布已变化.*已保留/);
+  }
+});
+
+test('delayed cut deletes its copied branch even if selection moves, while a failed save preserves the original branch',async()=>{
+  const wait=deferred(),h=useMind(harness({storage:null,browserClipboard:{writeText:()=>wait.promise}}));
+  const pending=h.c.cutSelection();h.select({nodes:['sibling'],edges:[]});wait.resolve();assert.equal(await pending,true);assert.deepEqual(h.c.doc.nodes.map(n=>n.id),['root','sibling']);
+  const failed=useMind(harness()),original=failed.c.doc,selection=failed.selection();failed.c.persist=()=>false;
+  assert.equal(await failed.c.cutSelection({dataTransfer:transfer()}),false);assert.equal(failed.c.doc,original);assert.deepEqual(failed.selection(),selection);assert.equal(failed.commits.length,0);assert.ok(!failed.notices.some(text=>text.includes('已剪切')));
+});
+
+test('an inline draft started during delayed cut is committed before checking whether the copied snapshot is still current',async()=>{
+  const wait=deferred(),h=useMind(harness({storage:null,browserClipboard:{writeText:()=>wait.promise}}));
+  const pending=h.c.cutSelection();h.c.enhancedUI.suspend=()=>{h.c.doc.nodes.find(n=>n.id==='leaf').label='等待剪贴板时输入的新文字';};
+  wait.resolve();assert.equal(await pending,false);assert.equal(h.c.doc.nodes.length,4);assert.equal(h.c.doc.nodes.find(n=>n.id==='leaf').label,'等待剪贴板时输入的新文字');assert.match(h.notices.at(-1),/画布已变化.*已保留/);
+});
+
+test('invalid mind graphs refuse branch copy, cut and duplicate without mutating the graph or clipboard',async()=>{
+  let writes=0;const h=useMind(harness({storage:null,browserClipboard:{writeText(){writes++;return Promise.resolve();}}}));h.c.doc.edges.push(createEdge('sibling','leaf'));
+  const original=clone(h.c.doc);assert.equal(h.c.copySelection(),false);assert.equal(h.c.duplicateSelection(),false);assert.equal(await h.c.cutSelection(),false);
+  assert.deepEqual(h.c.doc,original);assert.equal(writes,0);assert.equal(h.commits.length,0);assert.match(h.notices.at(-1),/多个上级/);
 });
 
 test('repeated native paste offsets each copy and resets on a different target document', () => {
