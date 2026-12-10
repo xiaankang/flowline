@@ -4,10 +4,10 @@ import { importDrawio, importMarkdown } from './diagram-interop.js';
 import { extractDiagramPng } from './editable-image.js';
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const preview=doc=>diagramToSvg(doc).replace(/<\?xml[^>]*>/,'').replace(/width="[^"]*"/,'width="100%"').replace(/height="[^"]*"/,'height="100%"');
-export function installAdvancedTools({canvas,getDocument,getScope,canEdit,prepare,apply,importDocuments,showModal,closeModal,modalHeader,toast}){
+export function installAdvancedTools({canvas,getDocument,getScope,canEdit,prepare,apply,importDocuments,showModal,closeModal,modalHeader,icon,toast}){
   let generation=0,worker=null,structureBusy=false;
   const toolbar=document.querySelector('.edit-toolbar');
-  for(const [id,label,glyph]of[['advanced-layout','自动排版','▦'],['advanced-group','组合所选图形','▣']]){const button=document.createElement('button');button.type='button';button.className='icon-button';button.id=id;button.setAttribute('aria-label',label);button.title=label;button.textContent=glyph;button.onclick=()=>{if(canEdit())(id==='advanced-layout'?showLayout():runStructure(structureState().group?'group':'ungroup')).catch(e=>toast(e.message));};toolbar.append(button);}
+  for(const [id,label,symbol]of[['advanced-layout','自动排版','layout'],['advanced-group','组合所选图形','shapes']]){const button=document.createElement('button');button.type='button';button.className='icon-button';button.id=id;button.setAttribute('aria-label',label);button.title=label;button.innerHTML=icon(symbol);button.onclick=()=>{if(canEdit())(id==='advanced-layout'?showLayout():runStructure(structureState().group?'group':'ungroup')).catch(e=>toast(e.message));};toolbar.append(button);}
   function cancel(){generation++;worker?.terminate();worker=null;}
   function valid(ticket,scope,element){return ticket===generation&&scope===getScope()&&element?.isConnected&&document.querySelector('#modal').open;}
   function structureState(){const state=getStructureState(getDocument(),canvas.getSelection().nodes);if(!canEdit()||structureBusy)for(const key of Object.keys(state))state[key]=false;return state;}

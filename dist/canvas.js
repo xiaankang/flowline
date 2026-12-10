@@ -37,6 +37,7 @@ export class DiagramCanvas {
     this.lastClick = null;
     this.preferences = { hoverConnect: true, smartGuides: true, grid: true };
     this.hover = null;
+    this.portHoverNodeId = null;
     this.hoverTimer = null;
     this.hoverFrame = null;
     this.guides = [];
@@ -69,9 +70,9 @@ export class DiagramCanvas {
       [...this.svg.querySelectorAll('[data-fold-node]')].find(button => button.getAttribute('data-fold-node') === id)?.focus();
     });
     this.listen(window, 'pointermove', (event) => this.trackHover(event));
-    this.listen(window, 'pointerout', (event) => { if (!event.relatedTarget) this.cancelHover(); });
-    this.listen(window, 'pointerdown', (event) => { if (!this.svg.contains(event.target)) this.cancelHover(); }, true);
-    this.listen(window, 'focusin', (event) => { if (!this.svg.contains(event.target)) this.cancelHover(); });
+    this.listen(window, 'pointerout', (event) => { if (!event.relatedTarget) { this.setPortHover(null); this.cancelHover(); } });
+    this.listen(window, 'pointerdown', (event) => { if (!this.svg.contains(event.target)) { this.setPortHover(null); this.cancelHover(); } }, true);
+    this.listen(window, 'focusin', (event) => { if (!this.svg.contains(event.target)) { this.setPortHover(null); this.cancelHover(); } });
     this.listen(document, 'visibilitychange', () => { if (document.hidden) this.suspendInteractions(); });
     this.listen(this.svg, 'dragover', (event) => { if (event.dataTransfer?.types.includes('application/x-flowline-shape')) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy'; } });
     this.listen(this.svg, 'drop', (event) => this.drop(event));
@@ -143,13 +144,14 @@ export class DiagramCanvas {
     this.fitZoomFloor = Math.min(this.fitZoomFloor ?? .2, this.viewport.zoom);
     this.setSelection(nodes, edges); this.callbacks.onViewport?.(this.getViewport()); return true;
   }
-  setEditingLabel(value = null) { this.editingLabel = value; this.render(); }
+  setEditingLabel(value = null) { this.editingLabel = value; if (value) this.setPortHover(null); this.render(); }
   getSelection() { return { nodes: [...this.selectedNodes], edges: [...this.selectedEdges] }; }
   setSelection(nodeIds = [], edgeIds = []) {
     this.cancelHover(false);
     const visible = this.getVisibleDocument();
     this.selectedNodes = new Set(nodeIds.filter((id) => visible.nodes.some((node) => node.id === id)));
     this.selectedEdges = new Set(edgeIds.filter((id) => visible.edges.some((edge) => edge.id === id)));
+    if (!this.selectedNodes.size) this.setPortHover(null);
     this.render();
     this.callbacks.onSelection?.(this.getSelection());
   }
@@ -166,15 +168,25 @@ export class DiagramCanvas {
     return this.doc.nodes.filter(node => included.has(node.id));
   }
   resizeMarkup() {
-    if (this.readOnly || this.editingLabel || !this.selectedNodes.size) return '';
-    const selected = this.resizeNodes();
+    if (this.editingLabel || !this.selectedNodes.size) return '';
+    const movable = this.resizeNodes();
+    const selected = movable.length ? movable : this.doc.nodes.filter(node => this.selectedNodes.has(node.id));
     if (!selected.length) return '';
     const x = Math.min(...selected.map(node => node.x)), y = Math.min(...selected.map(node => node.y));
     const w = Math.max(...selected.map(node => node.x + node.w)) - x, h = Math.max(...selected.map(node => node.y + node.h)) - y;
-    const zoom = this.viewport.zoom, gap = 6 / zoom, key = this.selectedNodes.size === 1 ? [...this.selectedNodes][0] : 'selection';
+    const zoom = this.viewport.zoom, gap = 2 / zoom, key = this.selectedNodes.size === 1 ? [...this.selectedNodes][0] : 'selection';
     const positions = { nw: [x-gap,y-gap], n: [x+w/2,y-gap], ne: [x+w+gap,y-gap], e: [x+w+gap,y+h/2], se: [x+w+gap,y+h+gap], s: [x+w/2,y+h+gap], sw: [x-gap,y+h+gap], w: [x-gap,y+h/2] };
-    const outline = selected.length > 1 ? `<rect data-selection-bounds="true" x="${x-gap}" y="${y-gap}" width="${w+2*gap}" height="${h+2*gap}" fill="none" stroke="#a5a8eb" stroke-width="${1/zoom}" stroke-dasharray="${4/zoom} ${3/zoom}" pointer-events="none"/>` : '';
-    return `<g class="selection-resize-controls">${outline}${Object.entries(positions).map(([handle,[px,py]]) => `<g data-resize="${esc(key)}" data-resize-handle="${handle}" transform="translate(${px},${py}) scale(${1/zoom})" style="cursor:${handle==='n'||handle==='s'?'ns':handle==='e'||handle==='w'?'ew':handle==='ne'||handle==='sw'?'nesw':'nwse'}-resize"><title>调整大小 · Shift 保持比例 · Alt 从中心缩放</title><rect x="-7" y="-7" width="14" height="14" fill="transparent"/><rect x="-3.5" y="-3.5" width="7" height="7" rx="1" fill="white" stroke="#6366f1" stroke-width="1.2" pointer-events="none"/></g>`).join('')}</g>`;
+    const outline = `<rect data-selection-bounds="true" x="${x-gap}" y="${y-gap}" width="${w+2*gap}" height="${h+2*gap}" fill="none" stroke="#9298ce" stroke-width="${1/zoom}" stroke-dasharray="${3/zoom} ${3/zoom}" pointer-events="none"/>`;
+    const handles = this.readOnly || !movable.length ? '' : Object.entries(positions).map(([handle,[px,py]]) => {
+      // Grow targets outward so even a tiny, zoomed-out node remains draggable.
+      // Side targets shorten along the edge before they can cover corner centers.
+      const hitW = handle==='n'||handle==='s' ? Math.min(14,w*zoom) : 14;
+      const hitH = handle==='e'||handle==='w' ? Math.min(14,h*zoom) : 14;
+      const hitX = handle.includes('w') ? -13 : handle.includes('e') ? -1 : -hitW/2;
+      const hitY = handle.includes('n') ? -13 : handle.includes('s') ? -1 : -hitH/2;
+      return `<g class="resize-${handle.length===2?'corner':'side'}${this.action?.type==='resize'&&this.action.handle===handle?' is-active':''}" data-resize="${esc(key)}" data-resize-handle="${handle}" transform="translate(${px},${py}) scale(${1/zoom})" style="cursor:${handle==='n'||handle==='s'?'ns':handle==='e'||handle==='w'?'ew':handle==='ne'||handle==='sw'?'nesw':'nwse'}-resize"><title>调整大小 · Shift 保持比例 · Alt 从中心缩放</title><rect x="${hitX}" y="${hitY}" width="${hitW}" height="${hitH}" fill="transparent"/><circle class="resize-glyph" r="3" fill="white" stroke="#7983c5" stroke-width="1" pointer-events="none"/></g>`;
+    }).join('');
+    return `<g class="selection-resize-controls">${outline}${handles}</g>`;
   }
   getTool() { return this.tool; }
   setConnectionDefaults(style = {}) {
@@ -210,6 +222,7 @@ export class DiagramCanvas {
   }
   getFormatPainter() { return this.formatPainter ? { ...this.formatPainter } : null; }
   suspendInteractions() {
+    this.setPortHover(null);
     this.cancelHover(false);
     this.cancelAction();
     this.pendingConnection = null;
@@ -238,8 +251,30 @@ export class DiagramCanvas {
     const port = hit.closest('[data-port][data-owner]');
     return port ? { nodeId: port.getAttribute('data-owner'), side: port.getAttribute('data-port') } : null;
   }
+  setPortHover(nodeId) {
+    if (this.portHoverNodeId === nodeId) return;
+    this.portHoverNodeId = nodeId;
+    for (const ports of this.svg.querySelectorAll?.('.canvas-ports') || []) {
+      ports.classList.toggle('ports-hovered', ports.closest('[data-node-id]')?.getAttribute('data-node-id') === nodeId);
+    }
+  }
+  trackPortHover(event) {
+    if (event.pointerType === 'touch' || this.readOnly || this.editingLabel || this.tool === 'pan' || this.space || this.formatPainter || document.hidden || (this.action && !['connect','edge-reconnect'].includes(this.action.type))) { this.setPortHover(null); return; }
+    const hit = document.elementFromPoint(event.clientX, event.clientY);
+    if (!hit || !this.svg.contains(hit)) { this.setPortHover(null); return; }
+    const resize = hit.closest('[data-resize]')?.getAttribute('data-resize');
+    let owner = hit.closest('[data-node-id]')?.getAttribute('data-node-id') || (resize !== 'selection' ? resize : null);
+    // Keep the hovered node active through the small gap to its outward ports,
+    // including when a resize hit area temporarily sits above the node.
+    if (!owner && this.portHoverNodeId) {
+      const node = this.doc.nodes.find(node => node.id === this.portHoverNodeId), point = this.toWorld(event.clientX, event.clientY), margin = 34 / this.viewport.zoom;
+      if (node && point.x >= node.x-margin && point.x <= node.x+node.w+margin && point.y >= node.y-margin && point.y <= node.y+node.h+margin) owner = node.id;
+    }
+    this.setPortHover(owner || null);
+  }
   trackHover(event) {
     this.lastPointer = { clientX: event.clientX, clientY: event.clientY };
+    this.trackPortHover(event);
     if (event.pointerType === 'touch' || event.buttons || !this.hoverPermitted()) { this.cancelHover(); return; }
     const port = this.portAt(event.clientX, event.clientY);
     if (!port || !this.selectedNodes.has(port.nodeId)) { this.cancelHover(); return; }
@@ -439,22 +474,26 @@ export class DiagramCanvas {
       edgeControls.push(handles);
       return `<g class="canvas-edge${this.editingLabel?.type === 'edge' && this.editingLabel.id === edge.id ? ' is-editing' : ''}" data-edge-id="${esc(edge.id)}" tabindex="0" role="button" aria-label="连线${label ? '：' + esc(label) : ''}"><path d="${esc(geometry.d)}" fill="none" stroke="transparent" stroke-width="${Math.max(lineWidth + 10, 14 / zoom)}" pointer-events="stroke"/><path data-edge-line="true" d="${esc(geometry.d)}" fill="none" stroke="${esc(color)}" stroke-width="${lineWidth}" stroke-linejoin="round" stroke-linecap="round" ${dashArray ? `stroke-dasharray="${esc(dashArray)}"` : ''} ${markerAttributes} pointer-events="none"/>${labelMarkup}</g>`;
     }).join('');
-    const containers = [], containerControls = [];
+    const containers = [], containerControls = [], foldControls = [];
     const nodes = view.nodes.map((node) => {
       const selected = this.selectedNodes.has(node.id);
-      const connecting = this.pendingConnection?.nodeId === node.id;
+      const connecting = this.pendingConnection?.nodeId === node.id || this.action?.type === 'connect' && this.action.nodeId === node.id;
       const ports = SIDES.map((side) => {
         const anchor = anchors(node)[side];
-        const inset = Math.min(5.5 / zoom, (side==='left'||side==='right'?node.w:node.h)/3);
-        const px=anchor.x-node.x+(side==='left'?inset:side==='right'?-inset:0),py=anchor.y-node.y+(side==='top'?inset:side==='bottom'?-inset:0);
+        // Controls sit beyond the selection frame even for inset outlines such
+        // as triangles or actors. Edge geometry still uses the real anchor.
+        const offset = 26 / zoom;
+        const px=side==='left'?-offset:side==='right'?node.w+offset:anchor.x-node.x,py=side==='top'?-offset:side==='bottom'?node.h+offset:anchor.y-node.y;
         return `<g class="canvas-port" data-port="${side}" data-owner="${esc(node.id)}" transform="translate(${px},${py}) scale(${1/zoom})" style="cursor:crosshair"><title>${({top:'向上',right:'向右',bottom:'向下',left:'向左'})[side]}连接：拖动连线，停留连接邻近图形</title><circle r="8" fill="transparent"/><circle class="port-glyph" r="2.5" fill="white" stroke="#6366f1" stroke-width="1.2" pointer-events="none"/></g>`;
       }).join('');
       const attributes = `data-node-id="${esc(node.id)}" transform="translate(${node.x},${node.y})"`;
       const opening = `<g class="canvas-node${selected ? ' is-selected' : ''}${this.editingLabel?.type === 'node' && this.editingLabel.id === node.id ? ' is-editing' : ''}" ${attributes} tabindex="0" role="button" aria-label="${esc(node.label || '未命名图形')}" aria-pressed="${selected}" style="cursor:${this.tool === 'connect' || this.formatPainter ? 'crosshair' : 'move'}">`;
-      const markup = nodeMarkup(node, { selected, highlighted: connecting || this.hover?.candidate?.nodeId === node.id, zoom, interactive: true });
+      const markup = nodeMarkup(node, { highlighted: connecting || this.hover?.candidate?.nodeId === node.id, zoom, interactive: true });
       const branchCount = view.index.descendants.get(node.id) || 0, folded = view.folded.has(node.id);
-      const foldControl = view.index.valid && branchCount ? `<g data-fold-node="${esc(node.id)}" class="canvas-fold" role="button" tabindex="0" aria-label="${folded ? '展开' : '折叠'} ${esc(node.label || '未命名主题')} 的分支（${branchCount} 个主题）" aria-expanded="${!folded}" transform="translate(${node.w + 19 / zoom},${node.h / 2}) scale(${1 / zoom})" style="cursor:pointer"><rect x="-12" y="-12" width="${folded ? 44 : 24}" height="24" rx="12" fill="white" stroke="#a99de6" stroke-width="1.3"/><path d="M-4 0h8${folded ? ' M0-4v8' : ''}" fill="none" stroke="#6553c5" stroke-width="1.6" pointer-events="none"/>${folded ? `<text x="18" y="4" text-anchor="middle" font-size="10" fill="#6553c5" font-family="system-ui,sans-serif" pointer-events="none">${branchCount > 99 ? '99+' : branchCount}</text>` : ''}</g>` : '';
-      const controls = (this.readOnly ? '' : `<g class="canvas-ports${selected || connecting || this.tool === 'connect' ? ' ports-visible' : ''}">${ports}</g>`) + foldControl;
+      const foldOffsetX = Math.max(16,21-node.w*zoom/2) / zoom;
+      const foldControl = view.index.valid && branchCount ? `<g data-fold-node="${esc(node.id)}" class="canvas-fold" role="button" tabindex="0" aria-label="${folded ? '展开' : '折叠'} ${esc(node.label || '未命名主题')} 的分支（${branchCount} 个主题）" aria-expanded="${!folded}" transform="translate(${node.w + foldOffsetX},${-30 / zoom}) scale(${1 / zoom})" style="cursor:pointer"><rect x="-12" y="-12" width="${folded ? 44 : 24}" height="24" rx="12" fill="white" stroke="#a99de6" stroke-width="1.3"/><path d="M-4 0h8${folded ? ' M0-4v8' : ''}" fill="none" stroke="#6553c5" stroke-width="1.6" pointer-events="none"/>${folded ? `<text x="18" y="4" text-anchor="middle" font-size="10" fill="#6553c5" font-family="system-ui,sans-serif" pointer-events="none">${branchCount > 99 ? '99+' : branchCount}</text>` : ''}</g>` : '';
+      if (foldControl) foldControls.push(`<g class="canvas-node canvas-fold-controls" ${attributes}>${foldControl}</g>`);
+      const controls = this.readOnly || this.editingLabel ? '' : `<g class="canvas-ports${connecting || this.tool === 'connect' ? ' ports-visible' : ''}${this.portHoverNodeId===node.id?' ports-hovered':''}">${ports}</g>`;
       if (isContainerShape(node.shape)) {
         containers.push(`${opening}${markup}</g>`);
         containerControls.push(`<g class="canvas-node canvas-container-controls" ${attributes} pointer-events="none">${controls}</g>`);
@@ -475,7 +514,7 @@ export class DiagramCanvas {
     }
     overlay += this.hoverMarkup();
     overlay += this.alignmentMarkup();
-    this.svg.innerHTML = `<style>.canvas-ports{opacity:0;pointer-events:none}.canvas-ports.ports-visible,.canvas-node:hover .canvas-ports{opacity:1;pointer-events:all}.canvas-port .port-glyph{transition:fill .12s}.canvas-port:hover .port-glyph{fill:#6366f1}.edge-handle .handle-glyph{stroke:#5264ed;stroke-width:1.2;pointer-events:none}.edge-handle:hover .handle-glyph{fill:#5264ed}.edge-handle:active{cursor:grabbing!important}.canvas-node:focus-visible{outline:none}.canvas-node:focus-visible [data-shape-outline]{stroke:#5264ed;stroke-width:2.5;vector-effect:non-scaling-stroke}.canvas-edge{cursor:pointer}[data-resize]{pointer-events:all}.canvas-edge:focus-visible{outline:none}.canvas-edge:focus-visible path:first-child{stroke:#6366f1;stroke-opacity:.15}</style><defs><pattern id="${this.markerId}-grid" width="${unit}" height="${unit}" patternUnits="userSpaceOnUse" x="${x % unit}" y="${y % unit}"><circle cx="1" cy="1" r="${radius}" fill="#cdd3e0"/></pattern>${markerDefs.join('')}</defs><rect width="100%" height="100%" fill="#f8f9fc"/>${this.preferences.grid ? `<rect width="100%" height="100%" fill="url(#${this.markerId}-grid)"/>` : ''}<g transform="translate(${x},${y}) scale(${zoom})">${containers.join('')}${edges}${nodes}${containerControls.join('')}${edgeControls.join('')}${overlay}</g>${!this.doc.nodes.length ? '<g pointer-events="none"><text x="50%" y="46%" text-anchor="middle" fill="#475569" font-family="system-ui, sans-serif" font-size="20" font-weight="600">从一个想法开始</text><text x="50%" y="46%" dy="35" text-anchor="middle" fill="#8190a5" font-family="system-ui, sans-serif" font-size="14">点击左侧图形，或把它拖进画布</text></g>' : ''}`;
+    this.svg.innerHTML = `<style>.canvas-ports{opacity:0;pointer-events:none}.canvas-ports.ports-visible,.canvas-ports.ports-hovered{opacity:1;pointer-events:all}.canvas-port .port-glyph{transition:fill .12s}.canvas-port:hover .port-glyph{fill:#6366f1}.edge-handle .handle-glyph{stroke:#5264ed;stroke-width:1.2;pointer-events:none}.edge-handle:hover .handle-glyph{fill:#5264ed}.edge-handle:active{cursor:grabbing!important}.canvas-node:focus-visible{outline:none}.canvas-node:focus-visible [data-shape-outline]{stroke:#5264ed;stroke-width:2.5;vector-effect:non-scaling-stroke}.canvas-edge{cursor:pointer}[data-resize]{pointer-events:all}.resize-side .resize-glyph{opacity:0}.resize-side:hover .resize-glyph,.resize-side.is-active .resize-glyph{opacity:1}[data-resize]:hover .resize-glyph,[data-resize].is-active .resize-glyph{stroke:#5264ed;fill:#f2f3ff}.canvas-edge:focus-visible{outline:none}.canvas-edge:focus-visible path:first-child{stroke:#6366f1;stroke-opacity:.15}</style><defs><pattern id="${this.markerId}-grid" width="${unit}" height="${unit}" patternUnits="userSpaceOnUse" x="${x % unit}" y="${y % unit}"><circle cx="1" cy="1" r="${radius}" fill="#cdd3e0"/></pattern>${markerDefs.join('')}</defs><rect width="100%" height="100%" fill="#f8f9fc"/>${this.preferences.grid ? `<rect width="100%" height="100%" fill="url(#${this.markerId}-grid)"/>` : ''}<g transform="translate(${x},${y}) scale(${zoom})">${containers.join('')}${edges}${nodes}${containerControls.join('')}${edgeControls.join('')}${overlay}${foldControls.join('')}</g>${!this.doc.nodes.length ? '<g pointer-events="none"><text x="50%" y="46%" text-anchor="middle" fill="#475569" font-family="system-ui, sans-serif" font-size="20" font-weight="600">从一个想法开始</text><text x="50%" y="46%" dy="35" text-anchor="middle" fill="#8190a5" font-family="system-ui, sans-serif" font-size="14">点击左侧图形，或把它拖进画布</text></g>' : ''}`;
     this.updateCursor();
   }
 

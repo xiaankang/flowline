@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { DOMParser } from '@xmldom/xmldom';
 import { DiagramCanvas } from '../dist/canvas.js';
 import { SHAPES, createDiagram, createNode, createEdge, nodeAnchor, edgeGeometry, edgeAppearance, validateDiagram } from '../dist/model.js';
 
@@ -253,7 +254,7 @@ test('all registered shapes can be dropped and commit exactly once with a valid 
   assert.equal(c.doc.nodes.length, count);
 });
 
-test('ports sit just inside the contour while hit testing and connections keep the real shape anchors', t => {
+test('ports sit outside the selection frame while connections keep the real shape anchors', t => {
   const h = harness(t), c = h.canvas;
   const node = SHAPES.map(shape => createNode(shape, 100, 100, { id: 'shaped', w: 200, h: 120 })).find(node => {
     const left = nodeAnchor(node, 'left'); return left.x !== node.x || left.y !== node.y + node.h / 2;
@@ -262,7 +263,7 @@ test('ports sit just inside the contour while hit testing and connections keep t
   c.doc.nodes = [node, h.target]; c.selectedNodes = new Set([node.id]);
   DiagramCanvas.prototype.render.call(c);
   const anchor = nodeAnchor(node, 'left');
-  assert.ok(c.svg.innerHTML.includes(`data-port="left" data-owner="${node.id}" transform="translate(${anchor.x - node.x + 5.5},${anchor.y - node.y}) scale(1)"`));
+  assert.ok(c.svg.innerHTML.includes(`data-port="left" data-owner="${node.id}" transform="translate(-26,${anchor.y - node.y}) scale(1)"`));
   assert.equal(c.nearestSide(node, anchor), 'left');
   c.pointer = { x: -100, y: anchor.y }; c.setConnectionDefaults({ route: 'straight', startArrow: 'open', endArrow: 'circle' });
   const preview = c.connectionPreview({ nodeId: node.id, side: 'left' });
@@ -681,17 +682,98 @@ test('locked position still allows double-click text editing and selection, but 
   assert.deepEqual(h.events.edits,[{type:'node',id:'source'}]);assert.equal(JSON.stringify(c.doc),before);
   c.pointerDown(h.click({timeStamp:2000}));c.pointerMove(h.move({clientX:300,clientY:300}));c.pointerUp(h.click());
   h.resize('source');c.pointerDown(h.click());assert.equal(c.action,null);
-  assert.equal(c.resizeMarkup(),'');assert.equal(h.events.changes,0);assert.equal(JSON.stringify(c.doc),before);
+  assert.match(c.resizeMarkup(),/data-selection-bounds/);assert.doesNotMatch(c.resizeMarkup(),/data-resize-handle/);assert.equal(h.events.changes,0);assert.equal(JSON.stringify(c.doc),before);
   c.setReadOnly(true);h.node('source');for(const timeStamp of [3000,3200]){c.pointerDown(h.click({timeStamp}));c.pointerUp(h.click({timeStamp}));}
   assert.equal(h.events.edits.length,1);
 });
 
-test('eight resize handles sit outside the contour, are screen-sized, and disappear during inline edits',t=>{
+test('a light selection frame keeps eight screen-sized targets with four quiet side controls',t=>{
   const h=harness(t),c=h.canvas;
-  for(const zoom of [.25,2.5]){c.viewport.zoom=zoom;const markup=c.resizeMarkup();assert.equal((markup.match(/data-resize-handle=/g)||[]).length,8);assert.ok(markup.includes(`scale(${1/zoom})`));assert.ok(markup.includes('width="7"'));}
+  for(const zoom of [.25,1,2.5]){
+    c.viewport.zoom=zoom;
+    const svg=new DOMParser().parseFromString(`<svg>${c.resizeMarkup()}</svg>`,'image/svg+xml');
+    const groups=Array.from(svg.getElementsByTagName('g')),rects=Array.from(svg.getElementsByTagName('rect'));
+    const frame=rects.find(el=>el.hasAttribute('data-selection-bounds'));
+    nearValue(Number(frame.getAttribute('stroke-width'))*zoom,1);nearValue((h.source.x-Number(frame.getAttribute('x')))*zoom,2);
+    assert.equal(groups.filter(el=>el.getAttribute('class')==='resize-corner').length,4);
+    assert.equal(groups.filter(el=>el.getAttribute('class')==='resize-side').length,4);
+    assert.equal(rects.filter(el=>el.getAttribute('width')==='14'&&el.getAttribute('height')==='14').length,8);
+    const handles=groups.filter(el=>el.hasAttribute('data-resize-handle'));assert.equal(handles.length,8);
+    for(const handle of handles){assert.ok(handle.getAttribute('transform').endsWith(`scale(${1/zoom})`));assert.equal(handle.getElementsByTagName('circle')[0].getAttribute('r'),'3');}
+  }
   c.setSelection(['source','target']);assert.match(c.resizeMarkup(),/data-selection-bounds/);assert.equal((c.resizeMarkup().match(/data-resize-handle=/g)||[]).length,8);
   c.setEditingLabel({type:'node',id:'source'});assert.equal(c.resizeMarkup(),'');c.setEditingLabel();
-  c.setReadOnly(true);assert.equal(c.resizeMarkup(),'');
+  c.setReadOnly(true);assert.match(c.resizeMarkup(),/data-selection-bounds/);assert.doesNotMatch(c.resizeMarkup(),/data-resize-handle/);
+});
+
+test('selection preserves user styling while connection candidates retain emphasis',t=>{
+  const h=harness(t),c=h.canvas;h.source.stroke='#c37a28';h.source.fill='#fff2dd';
+  const outline=()=>new DOMParser().parseFromString(`<svg>${c.svg.innerHTML}</svg>`,'image/svg+xml').getElementsByTagName('rect');
+  DiagramCanvas.prototype.render.call(c);
+  const normal=Array.from(outline()).find(el=>el.hasAttribute('data-shape-outline'));
+  assert.equal(normal.getAttribute('stroke'),'#c37a28');assert.equal(normal.getAttribute('fill'),'#fff2dd');assert.equal(normal.getAttribute('stroke-width'),'1.5');
+  assert.doesNotMatch(c.svg.innerHTML,/<g class="canvas-ports ports-visible"/,'selection alone does not reveal ports');
+  assert.match(c.svg.innerHTML,/\.resize-side \.resize-glyph\{opacity:0\}/);
+  assert.match(c.svg.innerHTML,/\.resize-side:hover \.resize-glyph,\.resize-side.is-active \.resize-glyph\{opacity:1\}/);
+  c.action={type:'resize',handle:'e'};assert.match(c.resizeMarkup(),/class="resize-side is-active" data-resize="source" data-resize-handle="e"/);c.action=null;
+  c.pendingConnection={nodeId:'source'};DiagramCanvas.prototype.render.call(c);
+  assert.equal(Array.from(outline()).find(el=>el.hasAttribute('data-shape-outline')).getAttribute('stroke'),'#5264ed');
+  assert.match(c.svg.innerHTML,/<g class="canvas-ports ports-visible"/);
+});
+
+test('small zoomed-out nodes remain draggable and every resize center has its own non-overlapping target',t=>{
+  const h=harness(t),c=h.canvas;
+  const transform=el=>el.getAttribute('transform').match(/translate\(([^,]+),([^\)]+)\) scale\(([^\)]+)\)/).slice(1).map(Number);
+  const bounds=(el,zoom)=>{const [x,y]=transform(el),r=el.getElementsByTagName('rect')[0],left=x*zoom+Number(r.getAttribute('x')),top=y*zoom+Number(r.getAttribute('y'));return {left,top,right:left+Number(r.getAttribute('width')),bottom:top+Number(r.getAttribute('height'))};};
+  const contains=(box,x,y)=>x>=box.left&&x<=box.right&&y>=box.top&&y<=box.bottom;
+  const circleClear=(box,x,y,r)=>Math.hypot(Math.max(box.left-x,0,x-box.right),Math.max(box.top-y,0,y-box.bottom))>r;
+  for(const shape of SHAPES)for(const zoom of [.1,.25,1,2.5]){
+    c.viewport.zoom=zoom;c.doc.nodes=[createNode(shape,0,0,{id:'source',w:40,h:24})];DiagramCanvas.prototype.render.call(c);
+    const svg=new DOMParser().parseFromString(`<svg>${c.svg.innerHTML}</svg>`,'image/svg+xml'),groups=Array.from(svg.getElementsByTagName('g'));
+    const ports=groups.filter(el=>el.hasAttribute('data-port')),handles=groups.filter(el=>el.hasAttribute('data-resize-handle'));
+    assert.equal(ports.length,4);assert.equal(handles.length,8);
+    const targets=handles.map(handle=>bounds(handle,zoom));
+    for(const [i,handle]of handles.entries()){
+      const [x,y]=transform(handle),box=targets[i];
+      assert.ok(box.right<=0||box.left>=40*zoom||box.bottom<=0||box.top>=24*zoom,`${shape} at ${zoom}: resize hit area covers the node body`);
+      assert.deepEqual(targets.flatMap((target,index)=>contains(target,x*zoom,y*zoom)?[index]:[]),[i],`${shape} at ${zoom}: resize center is intercepted`);
+    }
+    for(const port of ports){
+      const [px,py,scale]=transform(port);nearValue(scale*zoom,1);
+      const radius=Number(port.getElementsByTagName('circle')[0].getAttribute('r'));
+      for(const [i,handle]of handles.entries())assert.ok(circleClear(targets[i],px*zoom,py*zoom,radius),`${shape} at ${zoom}: ${port.getAttribute('data-port')} port overlaps ${handle.getAttribute('data-resize-handle')} resize target`);
+    }
+  }
+  c.doc.kind='mind';c.doc.nodes=[createNode('rect',0,0,{id:'source',w:40,h:24}),createNode('rect',140,0,{id:'target',w:40,h:24})];c.doc.edges=[createEdge('source','target')];
+  for(const zoom of [.1,.25,1,2.5])for(const folded of [false,true]){
+    c.viewport.zoom=zoom;c.collapsedNodes=new Set(folded?['source']:[]);DiagramCanvas.prototype.render.call(c);
+    const groups=Array.from(new DOMParser().parseFromString(`<svg>${c.svg.innerHTML}</svg>`,'image/svg+xml').getElementsByTagName('g'));
+    const fold=groups.find(el=>el.getAttribute('data-fold-node')==='source'),box=bounds(fold,zoom);
+    assert.equal(fold.getAttribute('aria-expanded'),String(!folded));
+    assert.ok(box.bottom<0,'fold control clears its own node and a same-height child even across a 100-world-unit gap');
+    assert.ok(c.svg.innerHTML.lastIndexOf('data-fold-node="source"')>c.svg.innerHTML.lastIndexOf('data-shape-outline='),'fold button renders above other nodes');
+    for(const handle of groups.filter(el=>el.hasAttribute('data-resize-handle'))){const r=bounds(handle,zoom);assert.ok(box.right<r.left||box.left>r.right||box.bottom<r.top||box.top>r.bottom,'fold and resize targets must be disjoint');}
+    for(const port of groups.filter(el=>el.getAttribute('data-owner')==='source')){const [px,py]=transform(port);assert.ok(circleClear(box,px*zoom,py*zoom,8),'fold and port targets must be disjoint');}
+  }
+});
+
+test('port visibility follows the pointer across resize controls and clears without editing the document',t=>{
+  const h=harness(t),c=h.canvas,before=JSON.stringify(c.doc);
+  for(const zoom of [.25,1,2.5]){
+    c.viewport.zoom=zoom;const at=x=>h.move({clientX:x,clientY:132*zoom});
+    h.node('source');c.trackPortHover(at(80*zoom));assert.equal(c.portHoverNodeId,'source');
+    h.resize('source','e');c.trackPortHover(at(168*zoom+2));assert.equal(c.portHoverNodeId,'source');
+    h.background();c.trackPortHover(at(168*zoom+10));assert.equal(c.portHoverNodeId,'source','crossing the gap does not hide the port');
+    h.port();c.trackPortHover(at(168*zoom+26));assert.equal(c.portHoverNodeId,'source');
+    h.background();c.trackPortHover(at(168*zoom+35));assert.equal(c.portHoverNodeId,null);
+  }
+  const hover=()=>{h.node('source');c.trackPortHover(h.move());};
+  hover();c.setSelection();assert.equal(c.portHoverNodeId,null);
+  hover();h.leave();c.trackPortHover(h.move());assert.equal(c.portHoverNodeId,null);
+  hover();c.setTool('pan');assert.equal(c.portHoverNodeId,null);hover();assert.equal(c.portHoverNodeId,null);c.setTool('select');
+  hover();c.setEditingLabel({type:'node',id:'source'});assert.equal(c.portHoverNodeId,null);c.setEditingLabel();
+  hover();c.setReadOnly(true);assert.equal(c.portHoverNodeId,null);hover();assert.equal(c.portHoverNodeId,null);
+  assert.equal(JSON.stringify(c.doc),before);assert.equal(h.events.changes,0);
 });
 
 test('north-west resize updates position and size, supports Escape rollback, and commits exactly once',t=>{
@@ -734,7 +816,7 @@ test('logical group clicks and right clicks select all members while Alt selects
 
 test('a logical group with a locked member cannot partially resize',t=>{
   const h=harness(t),c=h.canvas;h.source.groupId='logical';h.target.groupId='logical';h.target.locked=true;c.setSelection(['source','target']);
-  const before=JSON.stringify(c.doc);assert.equal(c.resizeMarkup(),'');h.resize('selection');c.pointerDown(h.click());assert.equal(c.action,null);assert.equal(JSON.stringify(c.doc),before);assert.equal(h.events.changes,0);
+  const before=JSON.stringify(c.doc);assert.match(c.resizeMarkup(),/data-selection-bounds/);assert.doesNotMatch(c.resizeMarkup(),/data-resize-handle/);h.resize('selection');c.pointerDown(h.click());assert.equal(c.action,null);assert.equal(JSON.stringify(c.doc),before);assert.equal(h.events.changes,0);
 });
 
 test('legacy group resizing includes its children and cancellation restores their geometry',t=>{
