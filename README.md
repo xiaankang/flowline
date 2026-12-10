@@ -17,7 +17,7 @@ Bring your own model. Generate, edit, collaborate.
 [![Node.js](https://img.shields.io/badge/Node.js-24%2B-43853D?style=flat-square)](#development)
 [![Docker Compose](https://img.shields.io/badge/Docker-Compose-2496ED?style=flat-square)](#quick-start)
 
-[为什么选择 Flowline](#why-flowline) · [案例预览](#examples) · [快速开始](#quick-start) · [配置 AI](#ai) · [功能亮点](#features) · [数据与协作](#collaboration)
+[快速开始](#quick-start) · [用户手册](docs/USER_GUIDE.md) · [案例预览](#examples) · [技术架构](docs/ARCHITECTURE.md) · [当前能力与计划](docs/PRODUCT_STATUS.md)
 
 </div>
 
@@ -27,7 +27,15 @@ Bring your own model. Generate, edit, collaborate.
 
 **从一段描述到一张能继续打磨的图。** 输入文字或粘贴大纲，让 AI 生成节点与连线；随后直接改字、拖动图形、调整连线和布局，保存后继续编辑，也可以邀请朋友一起完善。
 
-**当前版本：1.2.2（思维导图交互优化）。** Enter 同级、Tab 子主题、方向键导航；整支复制与删除、尺寸感知布局，新增与定位保持缩放。选中保留原图形样式，控制点按需出现。 八方向缩放、无边框组合、右键与快捷键、跨标签复制，以及自动连接下一步。文字直接在原形状内编辑；注册后直接使用，新账号从空作品列表开始。详见 [更新记录与版本约定](CHANGELOG.md)。
+**当前版本：[v1.2.2](https://github.com/xiaankang/flowline/releases/tag/v1.2.2)** · 思维导图支持 Enter 同级、Tab 子主题、方向键导航和整支操作。完整变化见[更新记录](CHANGELOG.md)。
+
+| 你现在想做什么 | 从这里开始 |
+| :--- | :--- |
+| 已有可访问的 Flowline，开始画第一张图 | [用户使用手册](docs/USER_GUIDE.md)：从注册到编辑、保存、AI 与协作。 |
+| 在自己的电脑或服务器安装 | [快速开始](#quick-start)、[备份与维护](#maintenance)、[安全部署边界](SECURITY.md#部署边界)。 |
+| 了解实现、评估是否适合自己的场景 | [技术架构图](docs/ARCHITECTURE.md)、[当前能力与下一步计划](docs/PRODUCT_STATUS.md)。 |
+
+当前适合个人与小团队自托管使用。默认采用单实例部署；公网运维、浏览器兼容性及账号自助能力的范围见[产品状态说明](docs/PRODUCT_STATUS.md)。
 
 <a id="why-flowline"></a>
 
@@ -78,7 +86,7 @@ Bring your own model. Generate, edit, collaborate.
 
 <a id="features"></a>
 
-## 作品工作台与作品集（1.1）
+## 作品工作台与作品集
 
 登录后先进入作品工作台，查看最近编辑、我的作品、与我协作和回收站。支持按名称搜索、按类型筛选私人作品，以及网格 / 列表切换。点击作品继续编辑；编辑器左上角可以返回工作台，协作邀请链接仍直接进入对应作品。
 
@@ -166,7 +174,7 @@ FLOWLINE_PORT=4188 docker compose up -d
 
 ### 三步配置
 
-1. 登录后进入 **账号与空间 → 我的模型**，或点击 AI 面板里的 **配置我的模型**。
+1. 登录后进入 **账号设置 → 我的模型**，或点击 AI 面板里的 **配置我的模型**。
 2. 填写服务商提供的兼容 **Chat Completions** 的 Base URL、API Key 和准确的模型名称。
 3. 点击 **测试连接**，成功后保存，回到画布开始生成。
 
@@ -295,7 +303,7 @@ FLOWLINE_LLM_ALLOWED_ORIGINS=http://host.docker.internal:11434
 <details>
 <summary><strong>外部文件导入与兼容范围</strong></summary>
 
-导入先预览，确认后创建新文件，不覆盖当前文件。
+以下外部格式导入先预览，确认后创建新文件，不覆盖当前文件。Flowline 单图 JSON 校验通过后直接创建新文件，不经过该预览。
 
 - **draw.io**：支持压缩或非压缩页面、多页转多份文件、常用图形、纯文字、分组、常见样式与连线折点。复杂形状降级、自由端点连线跳过等差异会提示；图片、链接、富文本与高级样式不保证保真，也不代表完整 Visio / BPMN 兼容。
 - **Markdown / TXT**：标题、缩进列表和正文行可转为可编辑脑图；无循环、单父主题的脑图可导出大纲。每行最长 4000 字符，每图最多 1000 个主题；超限拒绝，不静默截断。
@@ -311,7 +319,9 @@ FLOWLINE_LLM_ALLOWED_ORIGINS=http://host.docker.internal:11434
 | 移动画布 | 按住 `空格` 拖动。 |
 | 多选 / 限制移动方向 | `Shift + 点击` 多选；`Shift + 拖动` 限制为水平或垂直。 |
 | 临时忽略吸附 | 拖动时按住 `Alt`。 |
-| 精细移动 | `方向键` 移动 1 px；`Shift + 方向键` 移动 10 px。 |
+| 流程图精细移动 | `方向键` 移动 1 px；`Shift + 方向键` 移动 10 px。 |
+| 思维导图主题导航 | `方向键` 在父子、同级主题间切换；`Shift + 方向键` 移动 10 px。 |
+| 思维导图画布创建 | 选中主题后 `Enter` 新建同级、`Tab` 新建子主题；中心主题按 `Enter` 添加子主题。`F2` 或双击改字。 |
 | 取消拖动 | `Esc`；完成一次拖动只产生一次撤销。 |
 | 撤销 / 重做 | `⌘ / Ctrl + Z` / `⌘ / Ctrl + Shift + Z`。 |
 | 图内搜索 | `⌘ / Ctrl + F`；`Enter / Shift + Enter` 跳转。 |
@@ -322,7 +332,7 @@ FLOWLINE_LLM_ALLOWED_ORIGINS=http://host.docker.internal:11434
 <details>
 <summary><strong>连线、排版与容器的更多细节</strong></summary>
 
-- **清爽的选择与拖放**：图形库无常驻卡片边框，每行 3 个；拖拽预览仅显示图形。画布选中态沿图形本身的轮廓高亮，方向圆点保持小巧，并保留较大的透明命中区域。
+- **清爽的选择与拖放**：图形库无常驻卡片边框，每行 3 个；拖拽预览仅显示图形。画布选中态保留图形原有颜色与线宽，以细虚线框和四角小圆点提示；边中点按需出现，并保留较大的透明命中区域。
 - **连完就能继续选图**：预设连线完成后自动退出；也可按 `Esc`、点击空白处、右键或使用“退出连线”按钮取消。点击两个图形主体会选择相向端口，手动指定端口时保留该方向。
 - **折点跟手移动**：拖动小菱形添加经由点，拖动圆点调整已有折点；首次手调只生成当前折点，不固化旧自动拐角。曲线也会经过手动点，切换线型保留这些点；两端控制点可改接图形，文字可单独移动。
 - **自动避让与跨线桥**：从圆点新建的连线默认避让普通图形，已有连线可在属性面板开启；空间不足时提示手动调整。跨线桥适用于水平与竖直线段的交叉，曲线不生成跨线桥。
@@ -393,6 +403,14 @@ docker compose exec -it app node scripts/reset-password.mjs your-email@example.c
 
 公网使用还需 HTTPS 反向代理、正确的 `FLOWLINE_PUBLIC_ORIGIN`、部署级速率 / 连接限制、外部备份和监控。当前不提供多副本高可用，也不把自动测试等同于外部安全审计。详见 [SECURITY.md](SECURITY.md)。
 
+## 技术架构
+
+浏览器负责绘图、大纲、布局和协作状态；单实例 Node.js 提供认证、作品、协作与 AI 接口，SQLite 持久保存数据。AI 请求由服务端转发至用户配置的模型服务。
+
+[![Flowline 技术架构：浏览器编辑器、Node.js 业务服务、SQLite 与外部模型服务](docs/architecture/flowline-architecture.svg)](docs/ARCHITECTURE.md)
+
+[查看架构与关键数据流](docs/ARCHITECTURE.md) · [下载交互图 HTML](docs/architecture/flowline-architecture.html) · [可编辑图源](docs/architecture/flowline-architecture.json)
+
 <a id="development"></a>
 
 ## 本地开发
@@ -435,6 +453,9 @@ GitHub Actions 使用 Node.js 24 进行语法检查、全量测试和构建，�
 
 | 文档 | 内容 |
 | :--- | :--- |
+| [用户手册](docs/USER_GUIDE.md) | 从注册、新建到 AI、保存、协作与快捷键。 |
+| [技术架构](docs/ARCHITECTURE.md) | 实际组件、数据流、部署边界与可编辑架构图。 |
+| [产品状态与计划](docs/PRODUCT_STATUS.md) | 已有能力、验证边界和按场景排序的待办。 |
 | [验收记录](QA.md) | 自动测试、浏览器验证与当前边界。 |
 | [安全说明](SECURITY.md) | 认证、权限、部署与私密漏洞报告。 |
 | [隐私说明](PRIVACY.md) | 文件、账号与模型请求的数据处理方式。 |

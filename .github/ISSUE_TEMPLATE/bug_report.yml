@@ -1,0 +1,41 @@
+name: 使用问题
+description: 报告功能异常或不好理解的交互
+body:
+  - type: markdown
+    attributes:
+      value: |
+        请用演示内容复现，不要上传真实用户文件、数据库、密码、API Key 或认证信息。
+        安全漏洞请按 SECURITY.md 使用私密渠道报告。
+  - type: input
+    id: version
+    attributes:
+      label: Flowline 版本
+      placeholder: 例如 v1.2.2；源码运行请附提交号
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: 浏览器与运行环境
+      placeholder: 例如 macOS / Chrome 版本 / Docker 本地部署
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 如何复现
+      description: 从打开页面开始，列出操作步骤；说明是私人作品还是协作作品。
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 预期结果与实际结果
+      description: 如果涉及保存，请说明刷新后内容是否保留；可附脱敏截图。
+    validations:
+      required: true
+  - type: textarea
+    id: additional
+    attributes:
+      label: 补充信息（可选）
+      description: 报错文字、脱敏后的最小 JSON 或截图；不必公开自己的模型配置。

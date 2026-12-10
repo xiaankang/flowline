@@ -1,0 +1,22 @@
+name: 功能或交互建议
+description: 告诉我们你想完成什么，以及现在卡在哪里
+body:
+  - type: textarea
+    id: task
+    attributes:
+      label: 你想完成的任务
+      placeholder: 例如整理一份长篇大纲，在多个分支间快速移动主题。
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: 目前哪里不顺手
+      description: 描述现有操作和困难，比单独列功能名称更有帮助。
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望的操作方式（可选）
+      description: 可以附公开参考链接或脱敏示意图。

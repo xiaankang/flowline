@@ -1,0 +1,324 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Flowline 技术架构 · v1.2.2",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "viewBox": [
+      1000,
+      630
+    ],
+    "repository": {
+      "url": "https://github.com/xiaankang/flowline",
+      "revision": "beb96abef2423540ef8e81c2d61d098b55406ffd"
+    }
+  },
+  "components": [
+    {
+      "id": "canvas",
+      "type": "frontend",
+      "label": "作品工作台与 SVG 画布",
+      "sublabel": "原生 JavaScript · 流程图 / 脑图",
+      "pos": [
+        49,
+        245
+      ],
+      "size": [
+        189,
+        60
+      ],
+      "sources": [
+        {
+          "path": "dist/app.js"
+        },
+        {
+          "path": "dist/canvas.js"
+        }
+      ]
+    },
+    {
+      "id": "layout",
+      "type": "frontend",
+      "label": "本地自动排版",
+      "sublabel": "ELK · 浏览器 Web Worker",
+      "pos": [
+        49,
+        70
+      ],
+      "size": [
+        189,
+        60
+      ],
+      "sources": [
+        {
+          "path": "dist/layout-worker.js"
+        },
+        {
+          "path": "dist/graph-layout.js"
+        }
+      ]
+    },
+    {
+      "id": "drafts",
+      "type": "frontend",
+      "label": "未保存草稿恢复",
+      "sublabel": "IndexedDB · 按账号隔离",
+      "pos": [
+        49,
+        434
+      ],
+      "size": [
+        189,
+        60
+      ],
+      "sources": [
+        {
+          "path": "dist/cloud-draft-store.js"
+        }
+      ]
+    },
+    {
+      "id": "http",
+      "type": "backend",
+      "label": "Node.js HTTP 应用",
+      "sublabel": "静态资源 · 认证 · 私人作品 API",
+      "pos": [
+        399,
+        245
+      ],
+      "size": [
+        189,
+        60
+      ],
+      "sources": [
+        {
+          "path": "server.mjs",
+          "line": 69,
+          "end_line": 93
+        },
+        {
+          "path": "server/auth.mjs"
+        },
+        {
+          "path": "server/workspace.mjs"
+        }
+      ]
+    },
+    {
+      "id": "sqlite",
+      "type": "database",
+      "label": "SQLite 持久化",
+      "sublabel": "账号 / 文档 / 协作 / 历史 / 配置",
+      "pos": [
+        749,
+        70
+      ],
+      "size": [
+        196,
+        60
+      ],
+      "sources": [
+        {
+          "path": "server/sqlite.mjs"
+        },
+        {
+          "path": "drizzle/0005_document_storage.sql"
+        },
+        {
+          "path": "drizzle/0007_collab_history.sql"
+        }
+      ]
+    },
+    {
+      "id": "collab",
+      "type": "backend",
+      "label": "协作同步模块",
+      "sublabel": "Yjs 增量 · 权限与版本校验",
+      "pos": [
+        399,
+        70
+      ],
+      "size": [
+        196,
+        60
+      ],
+      "sources": [
+        {
+          "path": "worker/collab-api.js"
+        },
+        {
+          "path": "dist/collab-client.js",
+          "line": 57,
+          "end_line": 61
+        }
+      ]
+    },
+    {
+      "id": "model",
+      "type": "backend",
+      "label": "AI 与个人模型代理",
+      "sublabel": "配置解密 · 限流 · 输出校验",
+      "pos": [
+        399,
+        434
+      ],
+      "size": [
+        189,
+        60
+      ],
+      "sources": [
+        {
+          "path": "worker/ai-api.js"
+        },
+        {
+          "path": "server/model-settings.mjs"
+        },
+        {
+          "path": "server/model-transport.mjs"
+        }
+      ]
+    },
+    {
+      "id": "provider",
+      "type": "external",
+      "label": "用户选择的模型服务",
+      "sublabel": "Chat Completions 兼容接口",
+      "pos": [
+        749,
+        434
+      ],
+      "size": [
+        196,
+        60
+      ],
+      "sources": [
+        {
+          "path": "server/model-settings.mjs",
+          "line": 143,
+          "end_line": 148
+        }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "用户浏览器",
+      "wraps": [
+        "canvas",
+        "layout",
+        "drafts"
+      ],
+      "pad": 20
+    },
+    {
+      "kind": "region",
+      "label": "Docker 应用 · 单 Node.js 进程",
+      "wraps": [
+        "http",
+        "collab",
+        "model"
+      ],
+      "pad": 20
+    },
+    {
+      "kind": "region",
+      "label": "挂载数据卷 /app/data",
+      "wraps": [
+        "sqlite"
+      ],
+      "pad": 20
+    }
+  ],
+  "connections": [
+    {
+      "id": "layout-request",
+      "from": "canvas",
+      "to": "layout",
+      "label": "排版计算",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "recover-draft",
+      "from": "canvas",
+      "to": "drafts",
+      "label": "保存恢复草稿",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 63
+    },
+    {
+      "id": "api-call",
+      "from": "canvas",
+      "to": "http",
+      "label": "同源 HTTP + 会话 Cookie",
+      "variant": "emphasis"
+    },
+    {
+      "id": "persist-workspace",
+      "from": "http",
+      "to": "sqlite",
+      "label": "事务读写",
+      "fromSide": "right",
+      "toSide": "bottom"
+    },
+    {
+      "id": "sync-collab",
+      "from": "http",
+      "to": "collab",
+      "label": "/sync · 权限校验",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "persist-collab",
+      "from": "collab",
+      "to": "sqlite",
+      "label": "Yjs 状态与修订"
+    },
+    {
+      "id": "ai-route",
+      "from": "http",
+      "to": "model",
+      "label": "生成与改图请求",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "labelDy": 63
+    },
+    {
+      "id": "model-request",
+      "from": "model",
+      "to": "provider",
+      "label": "HTTPS · 模型请求",
+      "variant": "emphasis"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "浏览器负责交互",
+      "items": [
+        "图形编辑、导入导出与排版在浏览器执行。",
+        "私人文档以服务器保存结果为准。"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "服务端负责持久化与权限",
+      "items": [
+        "Yjs 通过 HTTP 轮询同步，不依赖 WebSocket。",
+        "数据卷保存 SQLite 与模型加密密钥，须成对备份。"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "当前部署边界",
+      "items": [
+        "公网访问需部署者配置 HTTPS 反向代理。",
+        "单实例架构；未提供多副本高可用。"
+      ]
+    }
+  ]
+}
