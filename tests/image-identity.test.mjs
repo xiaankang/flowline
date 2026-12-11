@@ -1,0 +1,31 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { imageFingerprint } from '../scripts/image-identity.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const cli = path.join(root, 'scripts/image-identity.mjs');
+const fixture = () => ({ Os: 'linux', Architecture: 'arm64', RootFS: { Type: 'layers', Layers: ['sha256:' + 'a'.repeat(64), 'sha256:' + 'b'.repeat(64)] }, Config: { User: 'node', WorkingDir: '/app', Cmd: ['node', 'server.mjs'], Env: ['A=first', 'A=second'], Labels: { revision: 'test', version: '1.3.1' }, Healthcheck: { Test: ['CMD', 'node', 'health.mjs'], Interval: 15000000000 } } });
+const reordered = value => Array.isArray(value) ? value.map(reordered) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).reverse().map(key => [key, reordered(value[key])])) : value;
+
+test('image content fingerprint ignores outer Engine identity but preserves all runtime configuration', () => {
+  const source = fixture(), expected = imageFingerprint(source); assert.match(expected, /^sha256:[a-f0-9]{64}$/);
+  assert.equal(imageFingerprint(reordered(source)), expected);
+  assert.equal(imageFingerprint({ ...source, Id: 'sha256:' + '1'.repeat(64), Descriptor: { digest: 'sha256:' + '2'.repeat(64) }, RepoTags: ['other:tag'], Created: 'different', Metadata: { LastTagTime: 'later' } }), expected);
+  for (const change of [m => { m.Os = 'freebsd'; }, m => { m.Architecture = 'amd64'; }, m => { m.RootFS.Layers.reverse(); }, m => { m.RootFS.Layers[0] = 'sha256:' + 'c'.repeat(64); }, m => { m.Config.Cmd.reverse(); }, m => { m.Config.Env.reverse(); }, m => { m.Config.User = 'root'; }, m => { m.Config.Labels.revision = 'changed'; }, m => { m.Config.Healthcheck.Interval++; }, m => { m.Config.NewRuntimeField = true; }]) {
+    const changed = fixture(); change(changed); assert.notEqual(imageFingerprint(changed), expected);
+  }
+});
+
+test('CLI consumes one bounded inspect object, emits only a digest, and does not leak invalid input', () => {
+  const valid = spawnSync(process.execPath, [cli], { input: JSON.stringify(fixture()), encoding: 'utf8' });
+  assert.equal(valid.status, 0); assert.equal(valid.stdout, imageFingerprint(fixture()) + '\n'); assert.equal(valid.stderr, '');
+  for (const input of ['{"Env":["SECRET-KEY"]', JSON.stringify([fixture()]), JSON.stringify({ ...fixture(), Os: 123 }), JSON.stringify({ ...fixture(), RootFS: { Type: 'layers', Layers: ['SECRET-KEY'] } }), JSON.stringify({ ...fixture(), Config: { Env: ['SECRET-KEY-' + 'a'.repeat(512 * 1024)] } })]) {
+    const invalid = spawnSync(process.execPath, [cli], { input, encoding: 'utf8' });
+    assert.notEqual(invalid.status, 0); assert.equal(invalid.stdout, ''); assert.doesNotMatch(invalid.stderr, /SECRET-KEY|SyntaxError| at /); assert.match(invalid.stderr, /invalid or oversized/);
+  }
+  assert.throws(() => imageFingerprint({ ...fixture(), Config: { value: undefined } }), /Invalid/);
+  assert.throws(() => imageFingerprint({ ...fixture(), Config: { value: Infinity } }), /Invalid/);
+});

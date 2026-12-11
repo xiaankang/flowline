@@ -27,8 +27,9 @@ case "$current" in *'
 if [ "$command" = install ]; then [ -z "$current" ] || fail 'Existing installation found. Use upgrade.';
 else [ -n "$current" ] || fail 'No installation found. Use install.'; fi
 docker load -i image.tar.gz >/dev/null
-image_id=$(docker image inspect "$FLOWLINE_IMAGE" --format '{{.Id}}')
-[ "$image_id" = "$(cat IMAGE_ID)" ] || fail 'Loaded image does not match IMAGE_ID'
+image_fingerprint=$(docker image inspect "$FLOWLINE_IMAGE" --format '{{json .}}' | docker run --rm -i --network none --read-only "$FLOWLINE_IMAGE" node scripts/image-identity.mjs)
+[ "$image_fingerprint" = "$(cat IMAGE_FINGERPRINT)" ] || fail 'Loaded image does not match IMAGE_FINGERPRINT'
+[ "$(docker image inspect "$FLOWLINE_IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.version"}}')" = "$(cat VERSION)" ] || fail 'Image version mismatch'
 [ "$(docker image inspect "$FLOWLINE_IMAGE" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" = "$(cat REVISION)" ] || fail 'Image revision mismatch'
 if [ "$command" = upgrade ]; then
   # Preserve application configuration and the exact existing loopback listener.

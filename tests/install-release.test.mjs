@@ -7,9 +7,9 @@ import { spawnSync } from 'node:child_process';
 import { releaseIdentity, sha256 } from '../scripts/package-release.mjs';
 import { releaseAssets, uploadReleaseAssets } from '../scripts/publish-release-assets.mjs';
 
-const sha = 'a'.repeat(40), version = '1.3.0';
+const sha = 'a'.repeat(40), version = '1.3.1';
 async function temporary(t) { const dir = await mkdtemp(path.join(os.tmpdir(), 'flowline-release-test-')); t.after(() => rm(dir, { recursive: true, force: true })); return dir; }
-const archiveFiles = ['VERSION', 'REVISION', 'PLATFORM', 'IMAGE_ID', 'flowline.sh', 'compose.yaml', 'image.tar.gz'];
+const archiveFiles = ['VERSION', 'REVISION', 'PLATFORM', 'IMAGE_FINGERPRINT', 'flowline.sh', 'compose.yaml', 'image.tar.gz'];
 async function packFixture(dir, arch, { checksumMembers = true, duplicate = false } = {}) {
   const { name } = releaseIdentity(version, sha, arch), folder = path.join(dir, name), archive = name + '.tar.gz';
   if (checksumMembers) await writeFile(path.join(folder, 'SHA256SUMS'), (await Promise.all(archiveFiles.map(async file => `${await sha256(path.join(folder, file))}  ${file}\n`))).join(''));
@@ -22,14 +22,14 @@ async function fixture(t) {
   for (const arch of ['amd64', 'arm64']) {
     const { name } = releaseIdentity(version, sha, arch), folder = path.join(dir, name);
     await mkdir(folder);
-    const values = { VERSION: version, REVISION: sha, PLATFORM: arch, IMAGE_ID: 'sha256:' + 'c'.repeat(64), 'flowline.sh': '#!/bin/sh\nexit 0', 'compose.yaml': 'services: {}', 'image.tar.gz': 'synthetic image for archive validation' };
+    const values = { VERSION: version, REVISION: sha, PLATFORM: arch, IMAGE_FINGERPRINT: 'sha256:' + 'c'.repeat(64), 'flowline.sh': '#!/bin/sh\nexit 0', 'compose.yaml': 'services: {}', 'image.tar.gz': 'synthetic image for archive validation' };
     for (const [file, value] of Object.entries(values)) await writeFile(path.join(folder, file), value + '\n');
     await packFixture(dir, arch);
   }
   return dir;
 }
 test('release identity rejects shell/path injection and unknown architectures', () => {
-  assert.equal(releaseIdentity(version, sha, 'arm64').image, 'flowline:1.3.0-arm64');
+  assert.equal(releaseIdentity(version, sha, 'arm64').image, 'flowline:1.3.1-arm64');
   for (const args of [['../1', sha, 'arm64'], [version, 'HEAD', 'arm64'], [version, sha, 'x64']]) assert.throws(() => releaseIdentity(...args));
 });
 test('both installation archives must be complete and checksummed before network writes', async t => {
@@ -41,7 +41,7 @@ test('both installation archives must be complete and checksummed before network
   assert.equal(calls, 0);
 });
 test('recomputed outer checksums cannot publish a bundle from another commit, version or architecture', async t => {
-  for (const [field, value] of [['REVISION', 'b'.repeat(40)], ['VERSION', '0.1.0'], ['PLATFORM', 'amd64'], ['IMAGE_ID', 'not-an-image-id']]) {
+  for (const [field, value] of [['REVISION', 'b'.repeat(40)], ['VERSION', '0.1.0'], ['PLATFORM', 'amd64'], ['IMAGE_FINGERPRINT', 'not-an-image-fingerprint']]) {
     const dir = await fixture(t), folder = path.join(dir, `flowline-v${version}-linux-arm64`);
     await writeFile(path.join(folder, field), value + '\n');
     // Model an archive renamed to the expected release with all checksums refreshed.
@@ -60,6 +60,13 @@ test('archive member tampering and incomplete checksum manifests fail before pub
   await packFixture(dir, 'arm64', { checksumMembers: false });
   await assert.rejects(releaseAssets(dir, version, sha), /SHA256SUMS is incomplete/);
 });
+test('new release archives require the portable image fingerprint instead of an engine image id', async t => {
+  const dir = await fixture(t), folder = path.join(dir, `flowline-v${version}-linux-arm64`);
+  await copyFile(path.join(folder, 'IMAGE_FINGERPRINT'), path.join(folder, 'IMAGE_ID'));
+  await unlink(path.join(folder, 'IMAGE_FINGERPRINT'));
+  await packFixture(dir, 'arm64', { checksumMembers: false });
+  await assert.rejects(releaseAssets(dir, version, sha), /missing, duplicate or unexpected paths/);
+});
 test('archive inventory rejects extra paths, duplicate members and links without extracting files', async t => {
   const dir = await fixture(t), folder = path.join(dir, `flowline-v${version}-linux-arm64`);
   await writeFile(path.join(folder, 'unexpected.txt'), 'must not publish');
@@ -76,16 +83,16 @@ test('archive inventory rejects extra paths, duplicate members and links without
 });
 test('asset publication is idempotent, read back and never overwrites a mismatch', async t => {
   const dir = await fixture(t), assets = await releaseAssets(dir, version, sha);
-  const plan = { repository: 'example/flowline', sha, version, tag: 'v1.3.0', name: 'Flowline v1.3.0', body: 'Release notes', commitTitle: 'release: v1.3.0' };
+  const plan = { repository: 'example/flowline', sha, version, tag: 'v1.3.1', name: 'Flowline v1.3.1', body: 'Release notes', commitTitle: 'release: v1.3.1' };
   const release = { id: 42, target_commitish: sha, tag_name: plan.tag, name: plan.name, body: plan.body, draft: false, prerelease: false };
   let posted = 0;
   const published = [];
   const fetchImpl = async (url, options = {}) => {
     const route = new URL(url).pathname;
     if (route.endsWith('/git/ref/heads/main')) return Response.json({ ref: 'refs/heads/main', object: { type: 'commit', sha } });
-    if (route.endsWith('/git/ref/tags/v1.3.0')) return Response.json({ ref: 'refs/tags/v1.3.0', object: { type: 'commit', sha } });
+    if (route.endsWith('/git/ref/tags/v1.3.1')) return Response.json({ ref: 'refs/tags/v1.3.1', object: { type: 'commit', sha } });
     if (route.endsWith('/commits/' + sha)) return Response.json({ sha, commit: { message: plan.commitTitle } });
-    if (route.endsWith('/releases/tags/v1.3.0')) return Response.json(release);
+    if (route.endsWith('/releases/tags/v1.3.1')) return Response.json(release);
     if (options.method === 'POST') {
       posted++;
       const name = new URL(url).searchParams.get('name'), expected = assets.find(asset => asset.name === name);
@@ -108,8 +115,8 @@ test('asset publication is idempotent, read back and never overwrites a mismatch
 async function installer(t, env = {}) {
   const dir = await temporary(t);
   await copyFile(new URL('../deploy/flowline.sh', import.meta.url), path.join(dir, 'flowline.sh'));
-  for (const [file, value] of Object.entries({ VERSION: version, PLATFORM: 'arm64', IMAGE_ID: 'sha256:test', REVISION: sha, 'image.tar.gz': 'fixture', 'compose.yaml': 'services: {}' })) await writeFile(path.join(dir, file), value + '\n');
-  const files = ['flowline.sh', 'VERSION', 'PLATFORM', 'IMAGE_ID', 'REVISION', 'image.tar.gz', 'compose.yaml'];
+  for (const [file, value] of Object.entries({ VERSION: version, PLATFORM: 'arm64', IMAGE_FINGERPRINT: 'sha256:' + 'c'.repeat(64), REVISION: sha, 'image.tar.gz': 'fixture', 'compose.yaml': 'services: {}' })) await writeFile(path.join(dir, file), value + '\n');
+  const files = ['flowline.sh', 'VERSION', 'PLATFORM', 'IMAGE_FINGERPRINT', 'REVISION', 'image.tar.gz', 'compose.yaml'];
   await writeFile(path.join(dir, 'SHA256SUMS'), (await Promise.all(files.map(async file => `${await sha256(path.join(dir, file))}  ${file}\n`))).join(''));
   await writeFile(path.join(dir, 'docker'), `#!/bin/sh
 printf '%s\\n' "$*" >> "$TEST_LOG"
@@ -117,12 +124,14 @@ case "$*" in
  'compose version') exit 0 ;;
  'info --format {{.Architecture}}') echo "\${TEST_ARCH:-arm64}" ;;
  ps*) [ -z "\${TEST_EXISTING:-}" ] || echo abcdef123456 ;;
- 'image inspect'*'{{.Id}}') echo sha256:test ;;
+ 'image inspect'*'{{json .}}') echo '{}' ;;
+ 'image inspect'*'org.opencontainers.image.version'*) echo ${version} ;;
  'image inspect'*) echo ${sha} ;;
  'inspect'*'{{json .Config.Env}}') echo '[]' ;;
  'inspect'*'{{.Image}}') echo sha256:old ;;
  'inspect'*'{{json .Mounts}}') echo '[]' ;;
  'inspect'*'/app/data'*) echo flowline-local_flowline-data ;;
+ 'run'*'scripts/image-identity.mjs'*) cat >/dev/null; echo "\${TEST_FINGERPRINT:-sha256:${'c'.repeat(64)}}" ;;
  'run'*) cat >/dev/null; echo '{}' ;;
  'exec'*'scripts/backup.mjs'*) echo 'backup failed' >&2; exit 1 ;;
 esac
@@ -142,6 +151,15 @@ test('installer rejects tampered files and refuses install over an existing serv
   await writeFile(path.join(instance.dir, 'image.tar.gz'), 'changed');
   assert.notEqual(instance.run('install').status, 0);
   assert.doesNotMatch(await instance.calls(), /load|up -d/);
+});
+test('installer rejects a mismatched loaded-image fingerprint before backup or service recreation', async t => {
+  const instance = await installer(t, { TEST_EXISTING: 'yes', TEST_FINGERPRINT: 'sha256:' + 'b'.repeat(64) });
+  const result = instance.run('upgrade');
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /IMAGE_FINGERPRINT/);
+  const calls = await instance.calls();
+  assert.match(calls, /scripts\/image-identity.mjs/);
+  assert.doesNotMatch(calls, /scripts\/backup.mjs|up -d|\b(stop|down)\b|^rm |^volume rm/m);
 });
 test('failed pre-upgrade backup leaves the existing container untouched', async t => {
   const instance = await installer(t, { TEST_EXISTING: 'yes' });

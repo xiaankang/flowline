@@ -7,7 +7,7 @@ import { createHash } from 'node:crypto';
 import { releaseIdentity, sha256 } from './package-release.mjs';
 import { releasePlan, publishRelease } from './release.mjs';
 
-const bundleFiles = ['VERSION', 'REVISION', 'PLATFORM', 'IMAGE_ID', 'flowline.sh', 'compose.yaml', 'image.tar.gz'];
+const bundleFiles = ['VERSION', 'REVISION', 'PLATFORM', 'IMAGE_FINGERPRINT', 'flowline.sh', 'compose.yaml', 'image.tar.gz'];
 
 // Read only explicitly named archive members. Nothing is extracted to disk.
 // The image is hashed as a stream rather than buffered in memory.
@@ -51,12 +51,12 @@ export async function validateReleaseArchive(filename, version, revision, arch) 
   if (hashes.size !== bundleFiles.length) throw new Error('Release archive SHA256SUMS is incomplete');
   const metadata = {};
   for (const file of bundleFiles) {
-    const identity = ['VERSION', 'REVISION', 'PLATFORM', 'IMAGE_ID'].includes(file);
+    const identity = ['VERSION', 'REVISION', 'PLATFORM', 'IMAGE_FINGERPRINT'].includes(file);
     const actual = await readTar(member(file), { collect: identity, maximum: identity ? 256 : file === 'image.tar.gz' ? 2_000_000_000 : 1_000_000 });
     if (!actual.bytes || actual.sha256 !== hashes.get(file)) throw new Error('Release archive member checksum mismatch: ' + file);
     if (identity) metadata[file] = actual.text;
   }
-  if (metadata.VERSION !== version + '\n' || metadata.REVISION !== revision + '\n' || metadata.PLATFORM !== arch + '\n' || !/^sha256:[a-f0-9]{64}\n$/.test(metadata.IMAGE_ID)) throw new Error('Release archive metadata does not match its version, commit or platform');
+  if (metadata.VERSION !== version + '\n' || metadata.REVISION !== revision + '\n' || metadata.PLATFORM !== arch + '\n' || !/^sha256:[a-f0-9]{64}\n$/.test(metadata.IMAGE_FINGERPRINT)) throw new Error('Release archive metadata does not match its version, commit or platform');
   return metadata;
 }
 

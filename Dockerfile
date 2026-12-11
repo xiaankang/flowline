@@ -19,7 +19,7 @@ COPY --from=build /app/dist/ dist/
 COPY worker/ worker/
 COPY server/ server/
 COPY drizzle/ drizzle/
-COPY scripts/backup.mjs scripts/backup-set.mjs scripts/backup-rotate.mjs scripts/restore.mjs scripts/diagnose.mjs scripts/install-runtime.mjs scripts/reset-password.mjs scripts/
+COPY scripts/backup.mjs scripts/backup-set.mjs scripts/backup-rotate.mjs scripts/restore.mjs scripts/diagnose.mjs scripts/install-runtime.mjs scripts/image-identity.mjs scripts/reset-password.mjs scripts/
 COPY server.mjs ./
 USER node
 EXPOSE 4173

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { installRuntime, renderInstallRuntime } from '../scripts/install-runtime.mjs';
+import { imageFingerprint } from '../scripts/image-identity.mjs';
 
 const fixture = () => ({ Config: { Env: ['NODE_ENV=production', 'HOST=0.0.0.0', 'PORT=4173', 'FLOWLINE_DATA_DIR=/app/data', 'FLOWLINE_PUBLIC_ORIGIN=http://localhost:4176', 'PATH=/do/not/copy', 'FLOWLINE_LLM_API_KEY=synthetic-$MISSING_FLOWLINE_TEST-${LITERAL}-$$-"quoted"-\\line\n中文'] }, HostConfig: { PortBindings: { '4173/tcp': [{ HostIp: '127.0.0.1', HostPort: '4176' }] } }, Mounts: [{ Destination: '/app/data', Type: 'volume', Name: 'flowline-local_flowline-data', RW: true }] });
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -69,11 +70,16 @@ async function installer(t, { fault = '', unsafeHost = false } = {}) {
   const metadata = fixture(); if (unsafeHost) metadata.HostConfig.PortBindings['4173/tcp'][0].HostIp = '0.0.0.0';
   if (fault === 'custom_mount') metadata.Mounts.push({ Destination: '/backups', Type: 'bind', Source: '/PRIVATE-HOST-BACKUPS', RW: true });
   await writeFile(path.join(dir, 'inspect.json'), JSON.stringify(metadata));
-  const files = { VERSION: '1.2.3\n', PLATFORM: 'arm64\n', IMAGE_ID: 'sha256:fixture\n', REVISION: 'a'.repeat(40) + '\n', 'image.tar.gz': 'synthetic image', 'compose.yaml': 'synthetic compose' };
+  const image = { Os: 'linux', Architecture: 'arm64', RootFS: { Type: 'layers', Layers: ['sha256:' + 'b'.repeat(64)] }, Config: { User: 'node', Cmd: ['node', 'server.mjs'] } };
+  const fingerprint = imageFingerprint(image);
+  if (fault === 'fingerprint') image.Config.Cmd = ['node', 'different.mjs'];
+  await writeFile(path.join(dir, 'image.json'), JSON.stringify(image));
+  const files = { VERSION: '1.2.3\n', PLATFORM: 'arm64\n', IMAGE_FINGERPRINT: fingerprint + '\n', REVISION: 'a'.repeat(40) + '\n', 'image.tar.gz': 'synthetic image', 'compose.yaml': 'synthetic compose' };
   for (const [name, value] of Object.entries(files)) await writeFile(path.join(bundle, name), value);
   await copyFile(path.join(root, 'deploy/flowline.sh'), path.join(bundle, 'flowline.sh'));
   await writeFile(path.join(bundle, 'SHA256SUMS'), (await Promise.all([...Object.keys(files), 'flowline.sh'].map(async file => createHash('sha256').update(await readFile(path.join(bundle, file))).digest('hex') + '  ' + file + '\n'))).join(''));
   const helper = path.join(root, 'scripts/install-runtime.mjs');
+  const identityHelper = path.join(root, 'scripts/image-identity.mjs');
   const mock = `#!/usr/bin/env node
 const fs=require('node:fs'),cp=require('node:child_process');
 const a=process.argv.slice(2);fs.appendFileSync(process.env.MOCK_CALLS,JSON.stringify(a)+'\\n');
@@ -82,9 +88,10 @@ if(a[0]==='compose'){if(a.includes('version'))out('v2.30.0');process.exit(0)}
 if(a[0]==='info'){out('arm64');process.exit(0)}
 if(a[0]==='ps'){out('old-container');process.exit(0)}
 if(a[0]==='load')process.exit(0);
-if(a[0]==='image'){out(a.at(-1).includes('revision')?'a'.repeat(40):'sha256:fixture');process.exit(0)}
+if(a[0]==='image'){out(a.at(-1).includes('json .}}')?fs.readFileSync(process.env.MOCK_IMAGE,'utf8'):a.at(-1).includes('revision')?'a'.repeat(40):'1.2.3');process.exit(0)}
 if(a[0]==='inspect'){const f=a.at(-1);out(f.includes('json .}}')?fs.readFileSync(process.env.MOCK_INSPECT,'utf8'):f.includes('Mounts')?(f.includes('json')?'[]':'flowline-local_flowline-data'):'sha256:old');process.exit(0)}
 if(a[0]==='run'&&a.includes('scripts/install-runtime.mjs')){const r=cp.spawnSync(process.execPath,[${JSON.stringify(helper)}],{input:fs.readFileSync(0),encoding:'utf8'});process.stdout.write(r.stdout);process.stderr.write(r.stderr);process.exit(r.status)}
+if(a[0]==='run'&&a.includes('scripts/image-identity.mjs')){const r=cp.spawnSync(process.execPath,[${JSON.stringify(identityHelper)}],{input:fs.readFileSync(0),encoding:'utf8'});process.stdout.write(r.stdout);process.stderr.write(r.stderr);process.exit(r.status)}
 if(a[0]==='run'&&a.includes('scripts/backup-set.mjs')){if(process.env.MOCK_FAULT==='verify')process.exit(1);out('{"ok":true}');process.exit(0)}
 if(a[0]==='exec'&&a.includes('scripts/backup.mjs')){if(process.env.MOCK_FAULT==='backup')process.exit(1);out('backup complete');process.exit(0)}
 if(a[0]==='exec'){if(a.some(s=>s.includes('mkdtempSync')))out('/app/data/backups/upgrade-Abc123');process.exit(0)}
@@ -92,7 +99,7 @@ if(a[0]==='cp'){fs.writeFileSync(a.at(-1),'synthetic backup');process.exit(0)}
 process.stderr.write('Unexpected Docker command');process.exit(1);
 `;
   await writeFile(path.join(bin, 'docker'), mock, { mode: 0o755 });
-  const result = spawnSync('sh', [path.join(bundle, 'flowline.sh'), 'upgrade'], { cwd: dir, env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH, FLOWLINE_PROJECT: 'flowline-local', FLOWLINE_BACKUP_DIR: '', MOCK_CALLS: calls, MOCK_INSPECT: path.join(dir, 'inspect.json'), MOCK_FAULT: fault }, encoding: 'utf8' });
+  const result = spawnSync('sh', [path.join(bundle, 'flowline.sh'), 'upgrade'], { cwd: dir, env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH, FLOWLINE_PROJECT: 'flowline-local', FLOWLINE_BACKUP_DIR: '', MOCK_CALLS: calls, MOCK_INSPECT: path.join(dir, 'inspect.json'), MOCK_IMAGE: path.join(dir, 'image.json'), MOCK_FAULT: fault }, encoding: 'utf8' });
   return { dir, bundle, result, calls: (await readFile(calls, 'utf8')).trim().split('\n').map(JSON.parse) };
 }
 
@@ -111,11 +118,11 @@ test('upgrade verifies a sibling backup, cleans only its temporary snapshot, the
   assert.ok(!run.result.stdout.includes('synthetic-$'));
 });
 
-for (const fault of ['backup', 'verify', 'unsafe_binding', 'custom_mount']) test(`upgrade ${fault} failure never cleans the temporary snapshot or recreates the container`, async t => {
+for (const fault of ['backup', 'verify', 'unsafe_binding', 'custom_mount', 'fingerprint']) test(`upgrade ${fault} failure never cleans the temporary snapshot or recreates the container`, async t => {
   const run = await installer(t, { fault, unsafeHost: fault === 'unsafe_binding' }); assert.notEqual(run.result.status, 0);
   assert.ok(!run.calls.some(args => args[0] === 'compose' && args.includes('up')));
   assert.ok(!run.calls.some(args => args.some(value => value.includes('fs.rmdirSync'))));
-  if (['unsafe_binding', 'custom_mount'].includes(fault)) assert.ok(!run.calls.some(args => args.includes('scripts/backup.mjs')));
+  if (['unsafe_binding', 'custom_mount', 'fingerprint'].includes(fault)) assert.ok(!run.calls.some(args => args.includes('scripts/backup.mjs')));
   if (fault === 'custom_mount') { assert.match(run.result.stderr, /manual upgrade/); assert.ok(!run.result.stderr.includes('/PRIVATE-HOST-BACKUPS')); }
 });
 
