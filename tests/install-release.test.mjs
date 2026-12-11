@@ -4,10 +4,12 @@ import { mkdtemp, writeFile, readFile, copyFile, rm, chmod, mkdir, symlink, unli
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { releaseIdentity, sha256 } from '../scripts/package-release.mjs';
+import { createHash } from 'node:crypto';
+import { releaseIdentity, sha256, archiveConfigPath, releaseConfigFingerprint, archiveImageFingerprint } from '../scripts/package-release.mjs';
+import { imageConfigFingerprint } from '../scripts/image-identity.mjs';
 import { releaseAssets, uploadReleaseAssets } from '../scripts/publish-release-assets.mjs';
 
-const sha = 'a'.repeat(40), version = '1.3.1';
+const sha = 'a'.repeat(40), version = '1.3.2';
 async function temporary(t) { const dir = await mkdtemp(path.join(os.tmpdir(), 'flowline-release-test-')); t.after(() => rm(dir, { recursive: true, force: true })); return dir; }
 const archiveFiles = ['VERSION', 'REVISION', 'PLATFORM', 'IMAGE_FINGERPRINT', 'flowline.sh', 'compose.yaml', 'image.tar.gz'];
 async function packFixture(dir, arch, { checksumMembers = true, duplicate = false } = {}) {
@@ -29,8 +31,41 @@ async function fixture(t) {
   return dir;
 }
 test('release identity rejects shell/path injection and unknown architectures', () => {
-  assert.equal(releaseIdentity(version, sha, 'arm64').image, 'flowline:1.3.1-arm64');
+  assert.equal(releaseIdentity(version, sha, 'arm64').image, 'flowline:1.3.2-arm64');
   for (const args of [['../1', sha, 'arm64'], [version, 'HEAD', 'arm64'], [version, sha, 'x64']]) assert.throws(() => releaseIdentity(...args));
+});
+test('Docker save config paths require exactly one image and a digest-addressed member', () => {
+  const legacy = 'c'.repeat(64) + '.json', oci = 'blobs/sha256/' + 'd'.repeat(64);
+  assert.equal(archiveConfigPath([{ Config: legacy }]), legacy);
+  assert.equal(archiveConfigPath([{ Config: oci }]), oci);
+  for (const manifest of [null, {}, [], [{ Config: legacy }, { Config: oci }], [null], [[]], [{}], [{ Config: 1 }]]) assert.throws(() => archiveConfigPath(manifest), /one image/);
+  for (const Config of ['../' + legacy, '/' + legacy, './' + legacy, 'blobs/sha256/../' + legacy, 'blobs\\sha256\\' + 'c'.repeat(64), 'manifest.json', 'c'.repeat(63) + '.json', 'C'.repeat(64) + '.json', legacy + '\n', oci + '\r\n']) assert.throws(() => archiveConfigPath([{ Config }]), /safe config path/);
+});
+const savedConfig = () => ({ os: 'linux', architecture: 'arm64', rootfs: { type: 'layers', diff_ids: ['sha256:' + 'd'.repeat(64)] }, config: { Env: ['NODE_ENV=production'], User: 'node', Labels: { 'org.opencontainers.image.version': version, 'org.opencontainers.image.revision': sha } } });
+test('saved raw config must match the release platform, version and exact commit before fingerprinting', () => {
+  const expected = { version, revision: sha, arch: 'arm64' }, config = savedConfig();
+  assert.equal(releaseConfigFingerprint(config, expected), imageConfigFingerprint(config));
+  for (const changed of [null, { ...config, os: 'windows' }, { ...config, architecture: 'amd64' }, { ...config, config: { ...config.config, Labels: {} } }, { ...config, config: { ...config.config, Labels: { ...config.config.Labels, 'org.opencontainers.image.version': '0.0.1' } } }, { ...config, config: { ...config.config, Labels: { ...config.config.Labels, 'org.opencontainers.image.revision': 'b'.repeat(40) } } }]) assert.throws(() => releaseConfigFingerprint(changed, expected), /release commit\/version\/platform/);
+  assert.throws(() => releaseConfigFingerprint({ ...config, rootfs: {} }, expected), /Invalid Docker image metadata/);
+});
+test('fingerprint reads bounded raw config from real legacy and OCI tar archives without extracting paths', async t => {
+  const dir = await temporary(t), expected = { version, revision: sha, arch: 'arm64' }, config = savedConfig();
+  const bytes = JSON.stringify(config), digest = createHash('sha256').update(bytes).digest('hex');
+  async function archive(member, content = bytes) {
+    const source = path.join(dir, 'source'); await mkdir(path.dirname(path.join(source, member)), { recursive: true });
+    await writeFile(path.join(source, member), content);
+    await writeFile(path.join(source, 'manifest.json'), JSON.stringify([{ Config: member, RepoTags: ['flowline:' + version + '-arm64'], Layers: [] }]));
+    const filename = path.join(dir, 'image.tar');
+    const packed = spawnSync('tar', ['-cf', filename, '-C', source, 'manifest.json', member], { encoding: 'utf8' });
+    assert.equal(packed.status, 0, packed.stderr); return filename;
+  }
+  for (const member of [digest + '.json', 'blobs/sha256/' + digest]) assert.equal(archiveImageFingerprint(await archive(member), expected), imageConfigFingerprint(config));
+  assert.throws(() => archiveImageFingerprint(path.join(dir, 'missing.tar'), expected), /Cannot read bounded/);
+  const mismatched = await archive('0'.repeat(64) + '.json');
+  assert.throws(() => archiveImageFingerprint(mismatched, expected), /does not match its digest path/);
+  const oversized = JSON.stringify({ ...config, unused: 'x'.repeat(512 * 1024) }), oversizedDigest = createHash('sha256').update(oversized).digest('hex');
+  const largeArchive = await archive(oversizedDigest + '.json', oversized);
+  assert.throws(() => archiveImageFingerprint(largeArchive, expected), /Cannot read bounded/);
 });
 test('both installation archives must be complete and checksummed before network writes', async t => {
   const dir = await fixture(t);
@@ -83,16 +118,16 @@ test('archive inventory rejects extra paths, duplicate members and links without
 });
 test('asset publication is idempotent, read back and never overwrites a mismatch', async t => {
   const dir = await fixture(t), assets = await releaseAssets(dir, version, sha);
-  const plan = { repository: 'example/flowline', sha, version, tag: 'v1.3.1', name: 'Flowline v1.3.1', body: 'Release notes', commitTitle: 'release: v1.3.1' };
+  const plan = { repository: 'example/flowline', sha, version, tag: 'v1.3.2', name: 'Flowline v1.3.2', body: 'Release notes', commitTitle: 'release: v1.3.2' };
   const release = { id: 42, target_commitish: sha, tag_name: plan.tag, name: plan.name, body: plan.body, draft: false, prerelease: false };
   let posted = 0;
   const published = [];
   const fetchImpl = async (url, options = {}) => {
     const route = new URL(url).pathname;
     if (route.endsWith('/git/ref/heads/main')) return Response.json({ ref: 'refs/heads/main', object: { type: 'commit', sha } });
-    if (route.endsWith('/git/ref/tags/v1.3.1')) return Response.json({ ref: 'refs/tags/v1.3.1', object: { type: 'commit', sha } });
+    if (route.endsWith('/git/ref/tags/v1.3.2')) return Response.json({ ref: 'refs/tags/v1.3.2', object: { type: 'commit', sha } });
     if (route.endsWith('/commits/' + sha)) return Response.json({ sha, commit: { message: plan.commitTitle } });
-    if (route.endsWith('/releases/tags/v1.3.1')) return Response.json(release);
+    if (route.endsWith('/releases/tags/v1.3.2')) return Response.json(release);
     if (options.method === 'POST') {
       posted++;
       const name = new URL(url).searchParams.get('name'), expected = assets.find(asset => asset.name === name);

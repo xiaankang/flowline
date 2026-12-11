@@ -27,7 +27,7 @@ Bring your own model. Generate, edit, collaborate.
 
 **从一段描述到一张能继续打磨的图。** 输入文字或粘贴大纲，让 AI 生成节点与连线；随后直接改字、拖动图形、调整连线和布局，保存后继续编辑，也可以邀请朋友一起完善。
 
-**当前版本：[v1.3.1](https://github.com/xiaankang/flowline/releases/tag/v1.3.1)** · 三引擎浏览器回归、固定版本安装包、升级前备份、恢复演练与请求编号诊断。完整变化见[更新记录](CHANGELOG.md)。
+**当前版本：[v1.3.2](https://github.com/xiaankang/flowline/releases/tag/v1.3.2)** · 三引擎浏览器回归、固定版本安装包、升级前备份、恢复演练与请求编号诊断。完整变化见[更新记录](CHANGELOG.md)。
 
 | 你现在想做什么 | 从这里开始 |
 | :--- | :--- |

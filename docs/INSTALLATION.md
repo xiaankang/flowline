@@ -6,12 +6,12 @@
 
 1. 安装 Docker Desktop，或 Docker Engine 与 Compose **2.24.4 以上**。
 2. 打开 [GitHub Releases](https://github.com/xiaankang/flowline/releases/latest)，下载安装包及同名 `.sha256` 文件。Apple Silicon 和 ARM Linux 选择 `linux-arm64`；Intel / AMD 选择 `linux-amd64`。macOS 通过 Docker 的 Linux 容器运行。
-3. 在下载目录校验并解压。以下以 v1.3.1、ARM 为例：
+3. 在下载目录校验并解压。以下以 v1.3.2、ARM 为例：
 
    ```sh
-   shasum -a 256 -c flowline-v1.3.1-linux-arm64.tar.gz.sha256
-   tar -xzf flowline-v1.3.1-linux-arm64.tar.gz
-   cd flowline-v1.3.1-linux-arm64
+   shasum -a 256 -c flowline-v1.3.2-linux-arm64.tar.gz.sha256
+   tar -xzf flowline-v1.3.2-linux-arm64.tar.gz
+   cd flowline-v1.3.2-linux-arm64
    sh flowline.sh install
    ```
 
@@ -70,4 +70,4 @@ Release 只从通过自动检查的 main 提交创建。CI 分别在原生 amd64
 
 这证明受测默认部署可以安装和升级，不代表所有第三方代理、存储驱动、操作系统版本或生产数据组合都已验证。
 
-1.3.1 使用镜像内容与运行配置的规范化指纹，避免 Linux Docker 与 Docker Desktop 的本地 Image ID 表示不同而误拒绝同一个包。1.3.0 包遇到此提示时不会替换旧服务，请直接使用 1.3.1 或更新版本的包。
+1.3.2 使用镜像内容与运行配置的规范化指纹，避免 Linux Docker 与 Docker Desktop 的本地 Image ID 表示不同而误拒绝同一个包。1.3.0 / 1.3.1 包遇到此提示时不会替换旧服务，请直接使用 1.3.2 或更新版本的包。
