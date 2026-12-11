@@ -233,7 +233,7 @@ test('CI release privileges are confined to the successful main-push release job
   const condition = releaseJob.match(/^    if: >-\r?\n {6}([^\r\n]+)\r?\n/m);
   assert.ok(condition, 'release condition must use a YAML folded block');
   assert.equal(condition[1], "github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')");
-  assert.match(releaseJob, /needs: test/);
+  assert.match(releaseJob, /needs: \[test, browser, package\]/);
   assert.match(releaseJob, /permissions:\n      contents: write/);
   assert.match(releaseJob, /ref: \$\{\{ github\.sha \}\}/);
   assert.match(releaseJob, /persist-credentials: false/);

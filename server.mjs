@@ -7,9 +7,10 @@ import { randomBytes } from 'node:crypto';
 import { openDatabase } from './server/sqlite.mjs';
 import { createAuth } from './server/auth.mjs';
 import { createModelSettings } from './server/model-settings.mjs';
-import { createWorkspaceStorage } from './server/workspace.mjs';
-import { createLibraryStorage } from './server/library.mjs';
-import { handleCollabRequest } from './worker/collab-api.js';
+import { createWorkspaceStorage, WORKSPACE_LIMITS } from './server/workspace.mjs';
+import { createLibraryStorage, LIBRARY_LIMITS } from './server/library.mjs';
+import { createDiagnostics } from './server/diagnostics.mjs';
+import { handleCollabRequest, MAX_COLLAB_STATE_BYTES } from './worker/collab-api.js';
 import { handleAccountRequest } from './worker/account-api.js';
 import { handleAiRequest } from './worker/ai-api.js';
 
@@ -24,7 +25,7 @@ const security = {
 };
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
 
-export async function createFlowlineServer({ env = process.env } = {}) {
+export async function createFlowlineServer({ env = process.env, diagnosticLogger } = {}) {
   const port = Number(env.PORT || 4173);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('PORT must be a valid port');
   const publicURL = new URL(env.FLOWLINE_PUBLIC_ORIGIN || `http://localhost:${port}`);
@@ -53,9 +54,15 @@ export async function createFlowlineServer({ env = process.env } = {}) {
   catch (error) { await db.close(); throw error; }
   const workspaceStorage = createWorkspaceStorage({ db });
   const libraryStorage = createLibraryStorage({ db });
+  const diagnostics = createDiagnostics({ writeLog: diagnosticLogger });
+  const version = JSON.parse(await fs.readFile(new URL('./package.json', import.meta.url), 'utf8')).version;
   let stopping = false;
   const controllers = new Set();
   const server = http.createServer({ maxHeaderSize: 16384, requestTimeout: 30000, headersTimeout: 10000 }, async (req, res) => {
+    const trace = diagnostics.start(req.method, req.url?.split('?')[0] || '');
+    res.setHeader('X-Request-Id', trace.requestId);
+    res.once('finish', () => trace.finish(res.statusCode));
+    res.once('close', () => trace.finish(res.writableFinished ? res.statusCode : 499));
     let controller;
     try {
       if (req.headers.host?.toLowerCase() !== publicURL.host.toLowerCase()) {
@@ -68,11 +75,11 @@ export async function createFlowlineServer({ env = process.env } = {}) {
       let response;
       if (url.pathname === '/api/health') {
         if (req.method !== 'GET') response = new Response(null, { status: 405, headers: { Allow: 'GET' } });
-        else { db.sqlite.prepare('SELECT 1').get(); response = json({ ok: true, storage: 'sqlite', authentication: 'local' }); }
+        else { db.sqlite.prepare('SELECT 1').get(); response = json({ ok: true, version, storage: 'sqlite', authentication: 'local' }); }
       } else if (url.pathname.startsWith('/api/')) {
         const headers = new Headers();
         for (const [key, value] of Object.entries(req.headers)) {
-          if (key.startsWith('oai-') || key.startsWith('x-forwarded-') || key === 'forwarded') continue;
+          if (key.startsWith('oai-') || key.startsWith('x-forwarded-') || key === 'forwarded' || key === 'x-request-id') continue;
           if (value !== undefined) headers.set(key, Array.isArray(value) ? value.join(', ') : value);
         }
         controller = new AbortController(); controllers.add(controller);
@@ -84,7 +91,20 @@ export async function createFlowlineServer({ env = process.env } = {}) {
         else {
           const identity = await auth.authenticate(request);
           const context = { ...env, DB: db, AUTH_PROVIDER: 'local', AUTH_IDENTITY: identity, FLOWLINE_OWNER_EMAIL_HASH: auth.adminEmailHash() };
-          response = url.pathname === '/api/workspace' || url.pathname.startsWith('/api/workspace/') ? await workspaceStorage.handle(request, context)
+          if (url.pathname === '/api/diagnostics') {
+            const requestOrigin = request.headers.get('Origin'), site = request.headers.get('Sec-Fetch-Site');
+            const expectedIdentity = request.headers.get('X-Flowline-Workspace-Owner');
+            if ((requestOrigin !== null && requestOrigin !== origin) || (site !== null && site !== 'same-origin' && !(request.method === 'GET' && site === 'none'))) response = json({ error: { code: 'forbidden_origin', message: '请从当前站点查看诊断信息。' } }, 403);
+            else if (!identity) response = json({ error: { code: 'unauthorized', message: '请先登录。' } }, 401);
+            else if (!identity.owner) response = json({ error: { code: 'forbidden', message: '仅管理员可查看服务诊断。' } }, 403);
+            else if (expectedIdentity !== null && expectedIdentity !== identity.subject) response = json({ error: { code: 'account_changed', message: '账号已变化，请重新加载。' } }, 409);
+            else if (request.method !== 'GET') response = new Response(null, { status: 405, headers: { Allow: 'GET' } });
+            else {
+              let readable = false;
+              try { db.sqlite.prepare('SELECT 1').get(); readable = true; } catch { /* Report an unavailable database without its exception. */ }
+              response = json({ version, nodeVersion: process.versions.node, sqlite: { readable }, ...diagnostics.snapshot(), capacity: { workspace: WORKSPACE_LIMITS, library: LIBRARY_LIMITS, collabStateBytes: MAX_COLLAB_STATE_BYTES } });
+            }
+          } else response = url.pathname === '/api/workspace' || url.pathname.startsWith('/api/workspace/') ? await workspaceStorage.handle(request, context)
             : url.pathname === '/api/library' || url.pathname.startsWith('/api/library/') ? await libraryStorage.handle(request, context)
             : url.pathname === '/api/model-settings' || url.pathname.startsWith('/api/model-settings/') ? await models.handle(request, context)
             : url.pathname.startsWith('/api/ai') ? await handleAiRequest(request, context, { resolveProvider: user => models.resolveProvider(user) })
@@ -107,15 +127,26 @@ export async function createFlowlineServer({ env = process.env } = {}) {
         }
       }
       if (!res.destroyed) {
+        let body = req.method === 'HEAD' ? undefined : Buffer.from(await response.arrayBuffer());
+        if (body && url.pathname.startsWith('/api/') && response.status >= 400 && response.headers.get('Content-Type')?.includes('application/json')) {
+          try {
+            const payload = JSON.parse(body);
+            if (payload?.error && typeof payload.error === 'object' && !Array.isArray(payload.error)) {
+              payload.error.requestId = trace.requestId; body = Buffer.from(JSON.stringify(payload));
+            }
+          } catch { /* Preserve a non-JSON upstream response without inspecting or logging it. */ }
+        }
         const securedHeaders = new Headers(response.headers);
         for (const [name, value] of Object.entries(security)) securedHeaders.set(name, value);
+        securedHeaders.set('X-Request-Id', trace.requestId);
+        securedHeaders.delete('Content-Length');
         const headers = Object.fromEntries(securedHeaders);
         const cookies = response.headers.getSetCookie(); if (cookies.length) headers['set-cookie'] = cookies;
         res.writeHead(response.status, headers);
-        res.end(req.method === 'HEAD' ? undefined : Buffer.from(await response.arrayBuffer()));
+        res.end(body);
       }
     } catch {
-      if (!res.destroyed && !res.headersSent) { res.writeHead(503, { ...security, 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: { code: 'service_unavailable', message: '服务暂时不可用，请稍后重试。未保存的修改请保留或导出备份。' } })); }
+      if (!res.destroyed && !res.headersSent) { res.writeHead(503, { ...security, 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: { code: 'service_unavailable', message: '服务暂时不可用，请稍后重试。未保存的修改请保留或导出备份。', requestId: trace.requestId } })); }
       else if (!res.destroyed) res.destroy();
     } finally { if (controller) controllers.delete(controller); }
   });

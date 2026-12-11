@@ -1,4 +1,4 @@
-name: Test and Docker smoke
+name: Test, browsers and release
 
 on:
   push:
@@ -27,8 +27,12 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - name: Prepare the isolated runtime configuration test image
+        run: docker pull node:24-bookworm-slim
       - run: npm test
       - run: npm run build
+      - name: Restore accounts, works, permissions and encrypted settings in a clean instance
+        run: node scripts/restore-drill.mjs
       - name: Start isolated Docker instance without model credentials
         env:
           FLOWLINE_PORT: '4176'
@@ -47,12 +51,93 @@ jobs:
         if: always()
         run: docker compose -p flowline-uat down -v --remove-orphans
 
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps ${{ matrix.browser }}
+      - run: npm run test:e2e -- --project=${{ matrix.browser }}
+      - name: Preserve browser reports and failure traces
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: browser-${{ matrix.browser }}
+          path: output/playwright/
+          retention-days: 7
+
+  package:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')
+    needs: [test, browser]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci && npm run vendor
+      - name: Build and package the exact tested version
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          VERSION=$(node -p 'require("./package.json").version')
+          docker build --build-arg FLOWLINE_VERSION="$VERSION" --build-arg FLOWLINE_REVISION="$GITHUB_SHA" -t "flowline:$VERSION-$ARCH" .
+          node scripts/package-release.mjs "$ARCH"
+      - name: Install the offline bundle, exercise real accounts, then upgrade it
+        env:
+          FLOWLINE_PROJECT: flowline-uat
+          FLOWLINE_PORT: '4176'
+          ARCH: ${{ matrix.arch }}
+        run: |
+          VERSION=$(node -p 'require("./package.json").version')
+          BUNDLE="output/releases/flowline-v$VERSION-linux-$ARCH"
+          sh "$BUNDLE/flowline.sh" install
+          node scripts/smoke-docker.mjs --run
+          sh "$BUNDLE/flowline.sh" upgrade
+          node scripts/smoke-docker.mjs --verify-upgrade
+      - name: Preserve verified release archives
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-${{ matrix.arch }}
+          path: |
+            output/releases/*.tar.gz
+            output/releases/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+      - name: Remove only the disposable package test project
+        if: always()
+        run: docker compose -p flowline-uat down -v --remove-orphans
+
   release:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')
-    needs: test
+    needs: [test, browser, package]
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
@@ -63,7 +148,16 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '24'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: output/releases
       - name: Publish the tested release commit
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/release.mjs
+      - name: Upload and verify both versioned installation bundles
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/publish-release-assets.mjs

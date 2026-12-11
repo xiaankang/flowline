@@ -7,6 +7,9 @@ COPY dist/ dist/
 RUN npm run vendor
 
 FROM node:24-bookworm-slim AS runtime
+ARG FLOWLINE_VERSION=dev
+ARG FLOWLINE_REVISION=unknown
+LABEL org.opencontainers.image.version=$FLOWLINE_VERSION org.opencontainers.image.revision=$FLOWLINE_REVISION org.opencontainers.image.source=https://github.com/xiaankang/flowline
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=4173 FLOWLINE_DATA_DIR=/app/data
 WORKDIR /app
 COPY package.json package-lock.json LICENSE THIRD_PARTY_NOTICES.md ./
@@ -16,7 +19,7 @@ COPY --from=build /app/dist/ dist/
 COPY worker/ worker/
 COPY server/ server/
 COPY drizzle/ drizzle/
-COPY scripts/backup.mjs scripts/reset-password.mjs scripts/
+COPY scripts/backup.mjs scripts/backup-set.mjs scripts/backup-rotate.mjs scripts/restore.mjs scripts/diagnose.mjs scripts/install-runtime.mjs scripts/reset-password.mjs scripts/
 COPY server.mjs ./
 USER node
 EXPOSE 4173

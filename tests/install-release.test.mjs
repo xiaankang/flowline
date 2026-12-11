@@ -1,0 +1,152 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, writeFile, readFile, copyFile, rm, chmod, mkdir, symlink, unlink } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { releaseIdentity, sha256 } from '../scripts/package-release.mjs';
+import { releaseAssets, uploadReleaseAssets } from '../scripts/publish-release-assets.mjs';
+
+const sha = 'a'.repeat(40), version = '1.3.0';
+async function temporary(t) { const dir = await mkdtemp(path.join(os.tmpdir(), 'flowline-release-test-')); t.after(() => rm(dir, { recursive: true, force: true })); return dir; }
+const archiveFiles = ['VERSION', 'REVISION', 'PLATFORM', 'IMAGE_ID', 'flowline.sh', 'compose.yaml', 'image.tar.gz'];
+async function packFixture(dir, arch, { checksumMembers = true, duplicate = false } = {}) {
+  const { name } = releaseIdentity(version, sha, arch), folder = path.join(dir, name), archive = name + '.tar.gz';
+  if (checksumMembers) await writeFile(path.join(folder, 'SHA256SUMS'), (await Promise.all(archiveFiles.map(async file => `${await sha256(path.join(folder, file))}  ${file}\n`))).join(''));
+  const tar = spawnSync('tar', ['-czf', path.join(dir, archive), '-C', dir, name, ...(duplicate ? [name + '/VERSION'] : [])], { encoding: 'utf8' });
+  assert.equal(tar.status, 0, tar.stderr);
+  await writeFile(path.join(dir, archive + '.sha256'), `${await sha256(path.join(dir, archive))}  ${archive}\n`);
+}
+async function fixture(t) {
+  const dir = await temporary(t);
+  for (const arch of ['amd64', 'arm64']) {
+    const { name } = releaseIdentity(version, sha, arch), folder = path.join(dir, name);
+    await mkdir(folder);
+    const values = { VERSION: version, REVISION: sha, PLATFORM: arch, IMAGE_ID: 'sha256:' + 'c'.repeat(64), 'flowline.sh': '#!/bin/sh\nexit 0', 'compose.yaml': 'services: {}', 'image.tar.gz': 'synthetic image for archive validation' };
+    for (const [file, value] of Object.entries(values)) await writeFile(path.join(folder, file), value + '\n');
+    await packFixture(dir, arch);
+  }
+  return dir;
+}
+test('release identity rejects shell/path injection and unknown architectures', () => {
+  assert.equal(releaseIdentity(version, sha, 'arm64').image, 'flowline:1.3.0-arm64');
+  for (const args of [['../1', sha, 'arm64'], [version, 'HEAD', 'arm64'], [version, sha, 'x64']]) assert.throws(() => releaseIdentity(...args));
+});
+test('both installation archives must be complete and checksummed before network writes', async t => {
+  const dir = await fixture(t);
+  assert.equal((await releaseAssets(dir, version, sha)).length, 4);
+  await writeFile(path.join(dir, `flowline-v${version}-linux-arm64.tar.gz`), 'corrupted');
+  let calls = 0;
+  await assert.rejects(uploadReleaseAssets({ version, sha }, dir, { fetchImpl: () => { calls++; } }), /checksum/);
+  assert.equal(calls, 0);
+});
+test('recomputed outer checksums cannot publish a bundle from another commit, version or architecture', async t => {
+  for (const [field, value] of [['REVISION', 'b'.repeat(40)], ['VERSION', '0.1.0'], ['PLATFORM', 'amd64'], ['IMAGE_ID', 'not-an-image-id']]) {
+    const dir = await fixture(t), folder = path.join(dir, `flowline-v${version}-linux-arm64`);
+    await writeFile(path.join(folder, field), value + '\n');
+    // Model an archive renamed to the expected release with all checksums refreshed.
+    await packFixture(dir, 'arm64');
+    let calls = 0;
+    await assert.rejects(uploadReleaseAssets({ version, sha }, dir, { fetchImpl: () => { calls++; } }), /metadata does not match/);
+    assert.equal(calls, 0);
+  }
+});
+test('archive member tampering and incomplete checksum manifests fail before publication', async t => {
+  const dir = await fixture(t), folder = path.join(dir, `flowline-v${version}-linux-arm64`);
+  await writeFile(path.join(folder, 'image.tar.gz'), 'changed image');
+  await packFixture(dir, 'arm64', { checksumMembers: false });
+  await assert.rejects(releaseAssets(dir, version, sha), /member checksum mismatch/);
+  await writeFile(path.join(folder, 'SHA256SUMS'), `${await sha256(path.join(folder, 'VERSION'))}  VERSION\n`);
+  await packFixture(dir, 'arm64', { checksumMembers: false });
+  await assert.rejects(releaseAssets(dir, version, sha), /SHA256SUMS is incomplete/);
+});
+test('archive inventory rejects extra paths, duplicate members and links without extracting files', async t => {
+  const dir = await fixture(t), folder = path.join(dir, `flowline-v${version}-linux-arm64`);
+  await writeFile(path.join(folder, 'unexpected.txt'), 'must not publish');
+  await packFixture(dir, 'arm64');
+  await assert.rejects(releaseAssets(dir, version, sha), /unexpected paths/);
+  await unlink(path.join(folder, 'unexpected.txt'));
+  await packFixture(dir, 'arm64', { duplicate: true });
+  await assert.rejects(releaseAssets(dir, version, sha), /duplicate/);
+  const protectedFile = path.join(dir, 'protected-file'); await writeFile(protectedFile, 'untouched');
+  await unlink(path.join(folder, 'flowline.sh')); await symlink(protectedFile, path.join(folder, 'flowline.sh'));
+  await packFixture(dir, 'arm64', { checksumMembers: false });
+  await assert.rejects(releaseAssets(dir, version, sha), /regular files/);
+  assert.equal(await readFile(protectedFile, 'utf8'), 'untouched');
+});
+test('asset publication is idempotent, read back and never overwrites a mismatch', async t => {
+  const dir = await fixture(t), assets = await releaseAssets(dir, version, sha);
+  const plan = { repository: 'example/flowline', sha, version, tag: 'v1.3.0', name: 'Flowline v1.3.0', body: 'Release notes', commitTitle: 'release: v1.3.0' };
+  const release = { id: 42, target_commitish: sha, tag_name: plan.tag, name: plan.name, body: plan.body, draft: false, prerelease: false };
+  let posted = 0;
+  const published = [];
+  const fetchImpl = async (url, options = {}) => {
+    const route = new URL(url).pathname;
+    if (route.endsWith('/git/ref/heads/main')) return Response.json({ ref: 'refs/heads/main', object: { type: 'commit', sha } });
+    if (route.endsWith('/git/ref/tags/v1.3.0')) return Response.json({ ref: 'refs/tags/v1.3.0', object: { type: 'commit', sha } });
+    if (route.endsWith('/commits/' + sha)) return Response.json({ sha, commit: { message: plan.commitTitle } });
+    if (route.endsWith('/releases/tags/v1.3.0')) return Response.json(release);
+    if (options.method === 'POST') {
+      posted++;
+      const name = new URL(url).searchParams.get('name'), expected = assets.find(asset => asset.name === name);
+      assert.equal(options.body.size, expected.size);
+      const actual = { name, size: expected.size, digest: expected.digest, state: 'uploaded' };
+      published.push(actual); return Response.json(actual);
+    }
+    if (route.endsWith('/releases/42/assets')) return Response.json(published);
+    throw new Error('Unexpected GitHub request');
+  };
+  assert.equal((await uploadReleaseAssets(plan, dir, { token: 'test-token', fetchImpl })).length, 4);
+  assert.equal(posted, 4);
+  await uploadReleaseAssets(plan, dir, { token: 'test-token', fetchImpl });
+  assert.equal(posted, 4);
+  published[0].digest = 'sha256:' + '0'.repeat(64);
+  await assert.rejects(uploadReleaseAssets(plan, dir, { token: 'test-token', fetchImpl }), /refusing to overwrite/);
+  assert.equal(posted, 4);
+});
+
+async function installer(t, env = {}) {
+  const dir = await temporary(t);
+  await copyFile(new URL('../deploy/flowline.sh', import.meta.url), path.join(dir, 'flowline.sh'));
+  for (const [file, value] of Object.entries({ VERSION: version, PLATFORM: 'arm64', IMAGE_ID: 'sha256:test', REVISION: sha, 'image.tar.gz': 'fixture', 'compose.yaml': 'services: {}' })) await writeFile(path.join(dir, file), value + '\n');
+  const files = ['flowline.sh', 'VERSION', 'PLATFORM', 'IMAGE_ID', 'REVISION', 'image.tar.gz', 'compose.yaml'];
+  await writeFile(path.join(dir, 'SHA256SUMS'), (await Promise.all(files.map(async file => `${await sha256(path.join(dir, file))}  ${file}\n`))).join(''));
+  await writeFile(path.join(dir, 'docker'), `#!/bin/sh
+printf '%s\\n' "$*" >> "$TEST_LOG"
+case "$*" in
+ 'compose version') exit 0 ;;
+ 'info --format {{.Architecture}}') echo "\${TEST_ARCH:-arm64}" ;;
+ ps*) [ -z "\${TEST_EXISTING:-}" ] || echo abcdef123456 ;;
+ 'image inspect'*'{{.Id}}') echo sha256:test ;;
+ 'image inspect'*) echo ${sha} ;;
+ 'inspect'*'{{json .Config.Env}}') echo '[]' ;;
+ 'inspect'*'{{.Image}}') echo sha256:old ;;
+ 'inspect'*'{{json .Mounts}}') echo '[]' ;;
+ 'inspect'*'/app/data'*) echo flowline-local_flowline-data ;;
+ 'run'*) cat >/dev/null; echo '{}' ;;
+ 'exec'*'scripts/backup.mjs'*) echo 'backup failed' >&2; exit 1 ;;
+esac
+`);
+  await chmod(path.join(dir, 'docker'), 0o700);
+  return { dir, run(command) { return spawnSync('sh', [path.join(dir, 'flowline.sh'), command], { encoding: 'utf8', timeout: 10000, env: { ...process.env, PATH: dir + path.delimiter + process.env.PATH, TEST_LOG: path.join(dir, 'calls.log'), ...env } }); }, async calls() { return readFile(path.join(dir, 'calls.log'), 'utf8'); } };
+}
+test('installer rejects wrong platform before docker load or service recreation', async t => {
+  const instance = await installer(t, { TEST_ARCH: 'amd64' });
+  assert.notEqual(instance.run('install').status, 0);
+  assert.doesNotMatch(await instance.calls(), /load|up -d/);
+});
+test('installer rejects tampered files and refuses install over an existing service', async t => {
+  const instance = await installer(t, { TEST_EXISTING: 'yes' });
+  assert.match(instance.run('install').stderr, /Use upgrade/);
+  assert.doesNotMatch(await instance.calls(), /load|up -d/);
+  await writeFile(path.join(instance.dir, 'image.tar.gz'), 'changed');
+  assert.notEqual(instance.run('install').status, 0);
+  assert.doesNotMatch(await instance.calls(), /load|up -d/);
+});
+test('failed pre-upgrade backup leaves the existing container untouched', async t => {
+  const instance = await installer(t, { TEST_EXISTING: 'yes' });
+  const result = instance.run('upgrade');
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.match(await instance.calls(), /scripts\/backup.mjs/);
+  assert.doesNotMatch(await instance.calls(), /up -d|\b(stop|down)\b|^rm |^volume rm/m);
+});

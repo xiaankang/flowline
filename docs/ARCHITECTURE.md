@@ -1,12 +1,18 @@
 # Flowline 技术架构
 
-本文对应 **v1.2.2**。Flowline 是可自托管的单体 Web 应用：浏览器负责绘图、排版和导入导出；一个 Node.js 进程负责认证、私人作品、协作与模型请求；SQLite 保存业务数据。当前架构适合单实例部署，不包含多副本高可用。
+核心组件图对应 **v1.2.2**，本文补充 **v1.3.0** 运维变化。Flowline 是可自托管的单体 Web 应用：浏览器负责绘图、排版和导入导出；一个 Node.js 进程负责认证、私人作品、协作与模型请求；SQLite 保存业务数据。当前架构适合单实例部署，不包含多副本高可用。
 
 ![Flowline 技术架构](architecture/flowline-architecture.svg)
 
 [交互版 HTML](architecture/flowline-architecture.html) · [可编辑图源 JSON](architecture/flowline-architecture.json) · [用户使用手册](USER_GUIDE.md)
 
 GitHub 中 HTML 链接展示源码；下载 HTML 后可直接用浏览器打开，支持浅色/深色、缩放、搜索、查看组件代码来源及图片导出。图中的箭头表示请求或数据依赖，响应沿原请求返回；同一 Node.js 边界中的方框是内部模块，不是独立服务。
+
+## v1.3.0 运维补充
+
+核心运行架构仍是浏览器、单实例 Node.js、SQLite 与外部模型服务。新增请求编号和有界进程内诊断统计，不引入日志平台；备份以 SQLite 在线快照、模型密钥和清单组成，恢复写入新目录。交付侧新增 Chromium/Firefox/WebKit 回归，以及 amd64/arm64 安装包的安装、升级和读回门禁。
+
+附图保留 v1.2.2 的核心组件视图；运维操作见[安装升级](INSTALLATION.md)、[备份恢复](BACKUP.md)、[故障定位](DIAGNOSTICS.md)。
 
 ## 1. 运行组成
 

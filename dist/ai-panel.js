@@ -1,6 +1,7 @@
 import { graphToDiagram, diagramToGraph, mergeExpansion } from './ai-graph.js';
 import { validateReview } from './ai-schema.js';
 import { reconcileReviewDiagram } from './ai-review.js';
+import { withRequestId } from './request-error.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -139,7 +140,7 @@ export function installAiPanel({ getDoc, getSelection, getAccount, onSignIn, onA
     if (data.error?.code === 'not_configured') service = { ...service, state: 'unconfigured', message: '请先连接自己的模型服务，再使用 AI 绘图。' };
     if (data.error?.code === 'account_changed') service = { ...service, state: 'unauthorized', message: '账号已变化，请重新确认登录状态。' };
     if (response.status === 429) { cooldownUntil = Date.now() + retryAfterSeconds(response.headers.get('Retry-After')) * 1000; tickCooldown(); }
-    return new Error(accessMessages[service.state]?.[1] || data.error?.message || `模型请求未成功（${response.status}），请稍后重试。`);
+    return withRequestId(new Error(accessMessages[service.state]?.[1] || data.error?.message || `模型请求未成功（${response.status}），请稍后重试。`), response, data);
   }
   function abortRequest() { epoch++; controller?.abort(); controller = null; loading = false; reviewBusy = ''; }
   function cancel() {

@@ -1,5 +1,6 @@
 import * as Y from './vendor-yjs.js';
 import { applyDiagramDiff, materializeCollabDocument, encodeBase64, decodeBase64 } from './collab-model.js';
+import { withRequestId } from './request-error.js';
 
 const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
 const noop = () => {};
@@ -113,10 +114,10 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
       }
       assertActive(session);
       if (!response || typeof response.json !== 'function') throw invalid();
-      if (response.status === 401) throw responseError(response);
+      if (response.status === 401) throw withRequestId(responseError(response), response);
       let payload; try { payload = await response.json(); } catch { if (response.ok) throw invalid(); }
       assertActive(session);
-      if (!response.ok) throw responseError(response, payload);
+      if (!response.ok) throw withRequestId(responseError(response, payload), response, payload);
       return payload;
     };
     try { return await Promise.race([work(), aborted]); }

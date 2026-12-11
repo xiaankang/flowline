@@ -6,6 +6,7 @@ import { createDiagram, createNode, createEdge } from '../dist/model.js';
 import { graphToDiagram, diagramToGraph, mergeExpansion } from '../dist/ai-graph.js';
 import { validateReview } from '../dist/ai-schema.js';
 import { reconcileReviewDiagram } from '../dist/ai-review.js';
+import { withRequestId } from '../dist/request-error.js';
 import { createReviewSession, buildSelectedReviewPrompt, formatAiLimits, retryAfterSeconds, AI_SIGN_IN_PATH, AI_SIGN_IN_DRAFT_KEY, storeAiSignInDraft, consumeAiSignInDraft } from '../dist/ai-panel.js';
 
 function fixture() {
@@ -79,7 +80,7 @@ function panelHarness(hooks = {}) {
   const modal = { open: false, classList, addEventListener(type, callback) { modalHandlers.set(type, callback); }, close() { this.open = false; modalHandlers.get('close')?.(); } };
   const browserDocument = { querySelector: selector => selector === '#modal' ? modal : content };
   const context = vm.createContext({
-    document: browserDocument, graphToDiagram, diagramToGraph, mergeExpansion, validateReview, reconcileReviewDiagram,
+    document: browserDocument, graphToDiagram, diagramToGraph, mergeExpansion, validateReview, reconcileReviewDiagram, withRequestId,
     AbortController, ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { observe() {} },
     requestAnimationFrame() {}, Date: class extends Date { static now() { return now; } },
     setTimeout(callback, milliseconds) { const id = ++timerId; timers.set(id, { callback, at: now + milliseconds }); return id; }, clearTimeout(id) { timers.delete(id); },
@@ -196,8 +197,12 @@ test('429 retains selection, counts down without automatic resend, and allows ex
 test('failed output keeps suggestions; stale original cannot be applied and unsafe text is escaped', async () => {
   const h = panelHarness(); h.review.issues[0].message = '<img src=x onerror="bad()">'; await h.show(); await h.check(); h.choose(0);
   assert.ok(!h.html().includes('<img')); assert.match(h.html(), /&lt;img/);
-  h.enqueue(json({ error: { message: '服务暂不可用' } }, 503)); await h.api.run(true);
+  const requestId = '0123456789abcdef'.repeat(2);
+  h.enqueue(json({ error: { message: '服务暂不可用', requestId } }, 503)); await h.api.run(true);
   assert.ok(h.api.read().reviewSession.selected.has(0)); assert.match(h.html(), /服务暂不可用/);
+  assert.ok(h.html().includes(`请求编号：${requestId}`));
+  h.enqueue(json({ error: { message: '服务暂不可用', requestId: '<img src=x onerror=bad()>' } }, 503)); await h.api.run(true);
+  assert.ok(!h.html().includes('请求编号：'));
   h.enqueue(json({ operation: 'rewrite', graph: h.graph })); await h.api.run(true);
   h.source.nodes[0].label = '后续编辑'; await h.click('aiApply');
   assert.equal(h.applied.length, 0); assert.match(h.html(), /原图已发生变化/);

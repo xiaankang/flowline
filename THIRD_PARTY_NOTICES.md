@@ -447,3 +447,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Playwright（仅开发与持续集成）
+
+`@playwright/test`、`playwright`、`playwright-core` 采用 Apache-2.0 许可，具体文本随开发依赖安装在各包的 LICENSE 文件中。测试使用的浏览器遵循各自许可；不打包进 Flowline 运行镜像。版本以 package-lock.json 为准。
+
+上游：https://github.com/microsoft/playwright

@@ -27,7 +27,7 @@ Bring your own model. Generate, edit, collaborate.
 
 **从一段描述到一张能继续打磨的图。** 输入文字或粘贴大纲，让 AI 生成节点与连线；随后直接改字、拖动图形、调整连线和布局，保存后继续编辑，也可以邀请朋友一起完善。
 
-**当前版本：[v1.2.2](https://github.com/xiaankang/flowline/releases/tag/v1.2.2)** · 思维导图支持 Enter 同级、Tab 子主题、方向键导航和整支操作。完整变化见[更新记录](CHANGELOG.md)。
+**当前版本：[v1.3.0](https://github.com/xiaankang/flowline/releases/tag/v1.3.0)** · 三引擎浏览器回归、固定版本安装包、升级前备份、恢复演练与请求编号诊断。完整变化见[更新记录](CHANGELOG.md)。
 
 | 你现在想做什么 | 从这里开始 |
 | :--- | :--- |
@@ -129,7 +129,11 @@ Bring your own model. Generate, edit, collaborate.
 
 ## 快速开始
 
-需要 **Git、Docker Desktop / Docker Engine，以及 Docker Compose v2.24+**。
+推荐从 [Release](https://github.com/xiaankang/flowline/releases/latest) 下载对应平台的安装包：Apple Silicon / ARM 服务器选 `arm64`，Intel / AMD 选 `amd64`。需要 Docker Desktop / Docker Engine 和 **Compose v2.24.4+**，无需安装 Node.js。
+
+解压后进入版本目录，执行 `sh flowline.sh install`。已有实例则执行 `sh flowline.sh upgrade`：先备份并校验，再保留数据卷、配置与原端口升级。完整命令见[安装与升级](docs/INSTALLATION.md)。
+
+也可以用 Git 从源码构建：
 
 ```bash
 git clone https://github.com/xiaankang/flowline.git
@@ -348,6 +352,10 @@ FLOWLINE_LLM_ALLOWED_ORIGINS=http://host.docker.internal:11434
 
 ## 部署与维护
 
+[安装与升级](docs/INSTALLATION.md) · [备份与恢复](docs/BACKUP.md) · [故障定位](docs/DIAGNOSTICS.md)
+
+以下 `docker compose` 命令面向源码目录；安装包的操作入口见安装文档。
+
 默认架构是 **单实例 Node.js + SQLite**。数据位于命名卷 `flowline-local_flowline-data`，数据库路径为 `/app/data/flowline.sqlite`。正常重启或重新创建容器会保留该卷。
 
 > **重要**：不要用 `docker compose down -v` 卸载正在使用的实例，`-v` 会删除数据卷。升级前请备份数据库与配套模型加密密钥。
@@ -355,25 +363,15 @@ FLOWLINE_LLM_ALLOWED_ORIGINS=http://host.docker.internal:11434
 <details>
 <summary><strong>备份与恢复</strong></summary>
 
-在线备份包含已提交的 WAL 数据：
+在线备份包含已提交的 WAL 数据，并同时写入配套模型密钥和校验清单：
 
 ```bash
 docker compose exec app node scripts/backup.mjs
 ```
 
-脚本会输出数据库和配套 `.model-config-key` 文件。用实际文件名替换下面的占位名称，并把两份文件复制到主机：
+将脚本输出的数据库、密钥（如有）和 `.manifest.json` **一起**复制到主机，再保存到另一台设备。恢复命令只接受新的空目录，不覆盖正在使用的数据；损坏、缺失密钥或不兼容的备份会被拒绝。
 
-```bash
-mkdir -p backups
-docker compose cp app:/app/data/backups/具体文件.sqlite ./backups/
-docker compose cp app:/app/data/backups/具体文件.sqlite.model-config-key ./backups/
-```
-
-**两份文件必须成对保留。** 个人 API Key 使用 AES-256-GCM 加密；丢失原密钥会导致无法解密，服务会拒绝启动，不会生成新密钥覆盖。
-
-恢复前先停止服务并保留当前完整数据卷副本。在停止写入后，将校验过的数据库恢复到 `/app/data/flowline.sqlite`，配套密钥恢复到 `/app/data/model-config-key`（权限 `0600`），移走该数据库原来的 `-wal` 与 `-shm` 文件，确保 UID 1000 可读写，再启动并检查账号和文件。不要直接覆盖运行中的数据库。
-
-备份包含用户内容与认证摘要，应限制访问并在外部加密保存；不要上传到 GitHub。
+完整的校验、保留策略、定时示例和独立恢复步骤见[备份与恢复](docs/BACKUP.md)。安装包升级会自动在版本目录旁的 `flowline-backups` 保存升级前备份；仍需部署者安排定期离机备份。备份含用户内容和认证信息，不要上传 GitHub。
 
 </details>
 
@@ -428,7 +426,12 @@ npm start
 npm run check
 npm test
 npm run build
+npx playwright install --with-deps chromium firefox webkit
+npm run test:e2e
+npm run restore:drill
 ```
+
+浏览器回归和恢复演练使用隔离临时数据库、合成账号及本地模拟模型，不访问日常数据或真实模型服务。CI 三种浏览器分别运行，失败保留截图与 trace；安装包还需通过原生 amd64/arm64 的安装及升级后数据读回检查。
 
 `npm start` 与 Docker 使用同一套独立认证和持久化实现，默认数据目录为 `./data`。`npm run build` 检查本地服务和浏览器模块，不执行部署。
 

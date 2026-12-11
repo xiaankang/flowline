@@ -25,7 +25,9 @@ export function installCollabUI({ getAccount, getRoomState, getDoc, showModal, c
     epoch++; for (const controller of controllers) controller.abort(); controllers.clear();
     panel = null; busy = ''; loading = false;
   }
-  modal?.addEventListener('close', stopPanel);
+  // close is queued by the browser. Creation may already have reopened the
+  // shared dialog for invitations before that previous close event arrives.
+  modal?.addEventListener('close', () => { if (!modal.open) stopPanel(); });
 
   function peersMarkup(current) {
     const users = new Map(), nodes = new Map((getDoc?.()?.nodes || []).map(node => [node.id, node.label || '未命名图形']));

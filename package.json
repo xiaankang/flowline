@@ -1,22 +1,30 @@
 {
   "name": "flowline",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "private": true,
   "type": "module",
   "description": "可自托管的流程图、思维导图与 AI 协作工作台",
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test tests/*.test.mjs",
-    "check": "node --check dist/app.js && node --check dist/model.js && node --check dist/shape-catalog.js && node --check dist/elements-ui.js && node --check dist/canvas.js && node --check dist/interactions.js && node --check dist/enhancements.js && node --check dist/template-picker.js && node --check dist/template-store.js && node --check dist/ai-panel.js && node --check dist/ai-review.js && node --check dist/ai-graph.js && node --check dist/ai-schema.js && node --check worker/ai-rate-limit.js && node --check worker/ai-api.js && node --check worker/index.js && node --check scripts/build-worker.mjs && node --check server.mjs && node --check dist/account-ui.js && node --check dist/cloud-workspace.js && node --check dist/workspace-schema.js && node --check worker/account-api.js && node --check dist/collab-client.js && node --check dist/collab-model.js && node --check dist/collab-ui.js && node --check worker/collab-api.js && node --check dist/cloud-draft-store.js && node --check server/auth.mjs && node --check server/sqlite.mjs && node --check dist/auth.js && node --check scripts/backup.mjs && node --check dist/model-settings-ui.js && node --check server/model-settings.mjs && node --check server/model-transport.mjs && node --check server/workspace.mjs && node --check dist/outline-model.js && node --check dist/outline-ui.js && node --check dist/diagram-navigation-model.js && node --check dist/diagram-navigation.js && node --check dist/workspace-library-ui.js && node --check dist/collab-library-ui.js && node --check dist/connector-routing.js && node --check dist/graph-structure.js && node --check dist/graph-layout.js && node --check dist/layout-worker.js && node --check dist/diagram-interop.js && node --check dist/editable-image.js && node --check dist/advanced-tools.js && node --check dist/dashboard-ui.js && node --check dist/library-client.js && node --check server/library.mjs && node --check dist/graph-clipboard.js && node --check scripts/release.mjs",
+    "check": "node --check dist/app.js && node --check dist/model.js && node --check dist/shape-catalog.js && node --check dist/elements-ui.js && node --check dist/canvas.js && node --check dist/interactions.js && node --check dist/enhancements.js && node --check dist/template-picker.js && node --check dist/template-store.js && node --check dist/ai-panel.js && node --check dist/ai-review.js && node --check dist/ai-graph.js && node --check dist/ai-schema.js && node --check worker/ai-rate-limit.js && node --check worker/ai-api.js && node --check worker/index.js && node --check scripts/build-worker.mjs && node --check server.mjs && node --check dist/account-ui.js && node --check dist/cloud-workspace.js && node --check dist/workspace-schema.js && node --check worker/account-api.js && node --check dist/collab-client.js && node --check dist/collab-model.js && node --check dist/collab-ui.js && node --check worker/collab-api.js && node --check dist/cloud-draft-store.js && node --check server/auth.mjs && node --check server/sqlite.mjs && node --check dist/auth.js && node --check scripts/backup.mjs && node --check dist/model-settings-ui.js && node --check server/model-settings.mjs && node --check server/model-transport.mjs && node --check server/workspace.mjs && node --check dist/outline-model.js && node --check dist/outline-ui.js && node --check dist/diagram-navigation-model.js && node --check dist/diagram-navigation.js && node --check dist/workspace-library-ui.js && node --check dist/collab-library-ui.js && node --check dist/connector-routing.js && node --check dist/graph-structure.js && node --check dist/graph-layout.js && node --check dist/layout-worker.js && node --check dist/diagram-interop.js && node --check dist/editable-image.js && node --check dist/advanced-tools.js && node --check dist/dashboard-ui.js && node --check dist/library-client.js && node --check server/library.mjs && node --check dist/graph-clipboard.js && node --check scripts/release.mjs && node --check server/diagnostics.mjs && node --check dist/request-error.js && node --check scripts/diagnose.mjs && node --check scripts/install-runtime.mjs && node --check scripts/backup-set.mjs && node --check scripts/backup-rotate.mjs && node --check scripts/restore.mjs && node --check scripts/restore-drill.mjs && node --check scripts/package-release.mjs && node --check scripts/publish-release-assets.mjs && node --check scripts/smoke-docker.mjs && node --check playwright.config.mjs",
     "build": "node scripts/build-local.mjs",
     "vendor": "node scripts/build-vendor.mjs",
     "pretest": "npm run vendor",
     "prestart": "npm run vendor",
     "prebuild": "npm run vendor",
     "build:legacy-worker": "node scripts/build-worker.mjs",
-    "backup": "node scripts/backup.mjs"
+    "backup": "node scripts/backup.mjs",
+    "pretest:e2e": "npm run vendor",
+    "test:e2e": "playwright test",
+    "backup:verify": "node scripts/backup-set.mjs",
+    "backup:rotate": "node scripts/backup-rotate.mjs",
+    "restore": "node scripts/restore.mjs",
+    "restore:drill": "node scripts/restore-drill.mjs",
+    "diagnose": "node scripts/diagnose.mjs"
   },
   "devDependencies": {
+    "@playwright/test": "1.66.0",
     "@xmldom/xmldom": "^0.9.12",
     "esbuild": "^0.28.2"
   },

@@ -108,6 +108,7 @@ async function run() {
   await mkdir(output, { recursive: true, mode: 0o700 });
   await writeFile(privateFile, JSON.stringify(records, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
   ownsArtifacts = true;
+  assert.equal(health.version, JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version, 'Health must identify the tested application version');
   report.container = id; report.version = health.version;
   records.runtime = { ...runtime, version: health.version };
   async function enroll(key, name, setup = false) {
@@ -268,17 +269,20 @@ async function run() {
   records.fixtureComplete = true; await savePrivate();
 }
 
-async function verifyPersistence() {
+async function verifyPersistence(upgrade = false) {
   const runtime = inspectTarget();
   const info = await lstat(privateFile);
   assert.ok(info.isFile() && !info.isSymbolicLink() && (info.mode & 0o077) === 0, 'Refusing: private fixture record must be a private regular file');
   const previous = JSON.parse(await readFile(privateFile, 'utf8'));
   assert.equal(previous.origin, origin); assert.equal(previous.project, project); assert.equal(previous.fixtureComplete, true);
-  assert.equal(runtime.id, previous.runtime.id, 'Refusing: this is not the same test-owned container');
+  if (upgrade) assert.notEqual(runtime.id, previous.runtime.id, 'Refusing: upgrade has not recreated the container');
+  else assert.equal(runtime.id, previous.runtime.id, 'Refusing: this is not the same test-owned container');
   assert.equal(runtime.volume, previous.runtime.volume);
   assert.ok(Date.parse(runtime.startedAt) > Date.parse(previous.runtime.startedAt), 'Refusing: restart has not occurred; persistence cannot be claimed');
-  const health = (await call('/api/health')).data; assert.equal(health.version, previous.runtime.version);
-  report.scope = 'isolated-local-docker-post-restart'; report.container = runtime.id; report.version = health.version;
+  const health = (await call('/api/health')).data;
+  const expectedVersion = upgrade ? JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')).version : previous.runtime.version;
+  assert.equal(health.version, expectedVersion);
+  report.scope = upgrade ? 'isolated-local-docker-post-upgrade' : 'isolated-local-docker-post-restart'; report.container = runtime.id; report.version = health.version;
   for (const key of ['alice', 'bob', 'admin']) {
     const user = previous.accounts[key];
     await check(`${key}: same session, private workspace and collection metadata survive restart`, async () => {
@@ -297,14 +301,15 @@ async function verifyPersistence() {
 }
 
 const invoked = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (invoked && (process.argv.length !== 3 || !['--run', '--verify-persistence'].includes(process.argv[2]))) {
-  console.log('Isolated Docker smoke test. Use --run only against a NEW flowline-uat stack on localhost:4176; use --verify-persistence after explicitly restarting the same test container. Dedicated targets may use FLOWLINE_SMOKE_PROJECT/PORT/OUTPUT.');
+if (invoked && (process.argv.length !== 3 || !['--run', '--verify-persistence', '--verify-upgrade'].includes(process.argv[2]))) {
+  console.log('Isolated Docker smoke test. Use --run only against a NEW flowline-uat stack on localhost:4176; use --verify-persistence after explicitly restarting the same test container, or --verify-upgrade after recreating it with the same isolated data volume. Dedicated targets may use FLOWLINE_SMOKE_PROJECT/PORT/OUTPUT.');
 } else if (invoked) {
-  const persistence = process.argv[2] === '--verify-persistence';
+  const persistence = process.argv[2] !== '--run', upgrade = process.argv[2] === '--verify-upgrade';
+  const readbackReport = upgrade ? path.join(output, 'docker-smoke-upgrade-report.json') : persistenceReportFile;
   try {
-    if (persistence) { await lstat(persistenceReportFile).then(() => { throw new Error('Refusing: persistence evidence already exists'); }, error => { if (error.code !== 'ENOENT') throw error; }); await verifyPersistence(); }
+    if (persistence) { await lstat(readbackReport).then(() => { throw new Error('Refusing: persistence evidence already exists'); }, error => { if (error.code !== 'ENOENT') throw error; }); await verifyPersistence(upgrade); }
     else await run();
-    console.log(`Docker ${persistence ? 'restart readback' : 'smoke'} passed: ${report.checks.length} checks. Private credentials and sanitized evidence remain under the ignored output directory.`);
+    console.log(`Docker ${upgrade ? 'upgrade readback' : persistence ? 'restart readback' : 'smoke'} passed: ${report.checks.length} checks. Private credentials and sanitized evidence remain under the ignored output directory.`);
   }
   catch (error) {
     report.passed = false; report.error = error.message.slice(0, 500);
@@ -313,6 +318,6 @@ if (invoked && (process.argv.length !== 3 || !['--run', '--verify-persistence'].
     for (const doc of docs) doc.destroy();
     report.finishedAt = new Date().toISOString();
     if (ownsArtifacts) await writeFile(reportFile, JSON.stringify(report, null, 2) + '\n', { mode: 0o600 });
-    if (persistence) await writeFile(persistenceReportFile, JSON.stringify(report, null, 2) + '\n', { mode: 0o600, flag: 'wx' }).catch(error => { if (error.code !== 'EEXIST' && error.code !== 'ENOENT') throw error; });
+    if (persistence) await writeFile(readbackReport, JSON.stringify(report, null, 2) + '\n', { mode: 0o600, flag: 'wx' }).catch(error => { if (error.code !== 'EEXIST' && error.code !== 'ENOENT') throw error; });
   }
 }

@@ -1,4 +1,5 @@
 import { validateWorkspace } from './workspace-schema.js';
+import { withRequestId } from './request-error.js';
 
 const clone = value => value === null ? null : JSON.parse(JSON.stringify(value));
 export class CloudWorkspaceError extends Error {
@@ -165,12 +166,12 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
       }
       assertActive(session);
       if (!response || typeof response.json !== 'function') throw invalidResponse();
-      if ([401, 403].includes(response.status)) throw httpError(response, null);
+      if ([401, 403].includes(response.status)) throw withRequestId(httpError(response, null), response);
       let payload;
       try { payload = await response.json(); }
       catch { if (response.ok) throw invalidResponse(); }
       assertActive(session);
-      if (!response.ok) throw httpError(response, payload);
+      if (!response.ok) throw withRequestId(httpError(response, payload), response, payload);
       return payload;
     };
     try { return await Promise.race([perform(), interrupted]); }
