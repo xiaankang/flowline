@@ -21,6 +21,18 @@ Bring your own model. Generate, edit, collaborate.
 
 </div>
 
+<a id="video"></a>
+
+**36 秒看懂 Flowline** · 用一句话画出产品发布流程，和同伴一起修改《雾港来信》的人物关系图。
+
+https://github.com/user-attachments/assets/281c120b-6c17-482c-8678-e013b6a95c07
+
+<div align="center">
+
+[下载宣传片（720p，5.9 MB）](https://github.com/xiaankang/flowline/raw/refs/heads/main/docs/media/flowline.mp4) · [下载安装](https://github.com/xiaankang/flowline/releases/latest) · [试试片中的三个可编辑案例](#examples)
+
+</div>
+
 ---
 
 用流程图理清步骤，用思维导图展开想法。Flowline 把绘图、结构化整理和 AI 辅助创作放进同一个工作台，适合梳理业务流程、规划项目、编写小说大纲和整理人物关系。
