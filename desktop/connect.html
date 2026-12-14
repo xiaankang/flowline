@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<title>连接团队服务器</title>
+<style>
+*{box-sizing:border-box}body{font:14px/1.6 system-ui,sans-serif;color:#24314a;margin:24px 28px}
+h1{font-size:20px;margin:0}p{margin:6px 0 18px;color:#54647f}label{font-weight:600}
+input,button{font:inherit;border-radius:8px;padding:8px 12px;border:1px solid #cbd4e2}
+input{display:block;margin-top:6px;width:100%}input:focus{outline:2px solid #6257e9}
+footer{display:flex;justify-content:flex-end;gap:10px}button{background:white;color:#344059;cursor:pointer}
+button[type=submit]{background:#5552da;color:white;border-color:#5552da}button:disabled{opacity:.6}
+output{display:block;color:#ad2939;font-size:13px;min-height:32px;padding-top:3px}
+</style></head>
+<body><h1>连接团队服务器</h1><p>输入团队的 Flowline 网址，在新窗口登录。你在这台电脑上的作品会留在本机。</p>
+<form><label>服务器地址<input id="url" type="url" required autofocus maxlength="2048" placeholder="https://flowline.example.com" autocomplete="off"></label>
+<output role="alert"></output><footer><button type="button">取消</button><button type="submit">连接</button></footer></form>
+</body></html>

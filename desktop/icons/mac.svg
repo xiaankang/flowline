@@ -1,0 +1,4 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <!-- Keep the shared brand mark inside the macOS Dock artwork area. -->
+  <image href="../../dist/favicon.svg" x="100" y="100" width="824" height="824"/>
+</svg>

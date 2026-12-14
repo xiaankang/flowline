@@ -1,0 +1,95 @@
+name: Flowline 1.4.0 desktop installers
+on:
+  push:
+    branches: [desktop/v1.4.0]
+permissions:
+  contents: read
+concurrency:
+  group: desktop-v140
+  cancel-in-progress: false
+jobs:
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            file: Flowline-1.4.0-Windows-x64-Setup.exe
+          - runner: macos-15
+            file: Flowline-1.4.0-macOS-arm64.dmg
+          - runner: macos-15-intel
+            file: Flowline-1.4.0-macOS-x64.dmg
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    env:
+      INSTALLER: ${{ matrix.file }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Confirm unchanged 1.4.0 application sources
+        shell: bash
+        run: |
+          base=a2fead3faf41b6d55f6fac3021073144c3a18fc4
+          test "$(git rev-parse v1.4.0^{commit})" = "$base"
+          git diff --exit-code "$base" HEAD -- dist server.mjs server worker drizzle package.json package-lock.json scripts tests
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: npm ci
+      - run: npm run vendor
+      - run: npm ci --prefix desktop
+      - run: node --test desktop/test/service.test.mjs desktop/test/origins.test.mjs desktop/test/publish.test.mjs
+      - run: npx playwright install chromium --only-shell
+      - run: node desktop/icons/build.mjs
+      - name: Package and install macOS disk image, then restart app
+        if: runner.os == 'macOS'
+        run: |
+          npm run pack:mac --prefix desktop
+          bash desktop/test/mac-install.sh "desktop/out/$INSTALLER"
+      - name: Install Windows setup, then restart app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          npm run pack:win --prefix desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $installer = Resolve-Path "desktop/out/$env:INSTALLER"
+          $folder = Join-Path $env:RUNNER_TEMP 'FlowlineInstall'
+          $process = Start-Process -FilePath $installer -ArgumentList "/S /D=$folder" -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Setup failed with $($process.ExitCode)" }
+          node desktop/test/installed.mjs "$folder/Flowline.exe"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ matrix.file }}
+          path: desktop/out/${{ matrix.file }}
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  publish:
+    if: >-
+      github.event.head_commit.message == 'desktop: v1.4.0' && github.repository == 'xiaankang/flowline'
+    needs: installer
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          merge-multiple: true
+          path: desktop/out
+      - name: Add verified desktop assets to the existing release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node desktop/publish.mjs
