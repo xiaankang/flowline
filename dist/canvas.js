@@ -20,6 +20,38 @@ const connectionSides = (source, target, sourceSide, targetSide) => {
   };
 };
 
+const revealAxis = (zoom, start, size, offset, frameStart, frameSize) => {
+  const first = start*zoom+offset, extent = size*zoom;
+  // An oversized topic cannot fit without changing zoom. Keep its center
+  // reachable instead of oscillating between its two clipped edges.
+  if (extent > frameSize) return frameStart+(frameSize-extent)/2-start*zoom;
+  if (first < frameStart) return offset+frameStart-first;
+  if (first+extent > frameStart+frameSize) return offset+frameStart+frameSize-first-extent;
+  return offset;
+};
+
+function portTransform(node, side, zoom) {
+  const anchor = nodeAnchor(node, side);
+  // Controls sit beyond the selection frame even for inset outlines such
+  // as triangles or actors. Edge geometry still uses the real anchor.
+  const offset = 26 / zoom;
+  const px = side === 'left' ? -offset : side === 'right' ? node.w + offset : anchor.x - node.x;
+  const py = side === 'top' ? -offset : side === 'bottom' ? node.h + offset : anchor.y - node.y;
+  return `translate(${px},${py}) scale(${1 / zoom})`;
+}
+
+function positionPorts(group, nodes, zoom) {
+  for (const port of group.querySelectorAll('[data-port]')) {
+    const node = nodes.get(port.getAttribute('data-owner'));
+    port.setAttribute('transform', portTransform(node, port.getAttribute('data-port'), zoom));
+  }
+}
+
+function foldTransform(node, zoom) {
+  const offset = Math.max(16, 21 - node.w * zoom / 2) / zoom;
+  return `translate(${node.w + offset},${-30 / zoom}) scale(${1 / zoom})`;
+}
+
 export class DiagramCanvas {
   constructor(container, callbacks = {}) {
     this.container = container;
@@ -87,7 +119,7 @@ export class DiagramCanvas {
     });
     this.listen(window, 'keyup', (event) => { if (event.code === 'Space') { this.space = false; this.updateCursor(); } });
     this.listen(window, 'blur', () => { this.space = false; this.suspendInteractions(); this.updateCursor(); });
-    this.observer = new ResizeObserver(() => this.render());
+    this.observer = new ResizeObserver(() => this.resizeViewport());
     this.observer.observe(container);
     this.render();
   }
@@ -148,16 +180,7 @@ export class DiagramCanvas {
       this.viewport = this.fittedViewport(diagramBounds(targets, 70));
       this.fitZoomFloor = Math.min(this.fitZoomFloor ?? .2, this.viewport.zoom);
     } else {
-      const revealAxis = (start, size, offset, frameStart, frameSize) => {
-        const first = start*zoom+offset, extent = size*zoom;
-        // An oversized topic cannot fit without changing zoom. Keep its center
-        // reachable instead of oscillating between its two clipped edges.
-        if (extent > frameSize) return frameStart+(frameSize-extent)/2-start*zoom;
-        if (first < frameStart) return offset+frameStart-first;
-        if (first+extent > frameStart+frameSize) return offset+frameStart+frameSize-first-extent;
-        return offset;
-      };
-      this.viewport = { x: revealAxis(bounds.x,bounds.width,this.viewport.x,frame.x,frame.width), y: revealAxis(bounds.y,bounds.height,this.viewport.y,frame.y,frame.height), zoom };
+      this.viewport = { x: revealAxis(zoom, bounds.x,bounds.width,this.viewport.x,frame.x,frame.width), y: revealAxis(zoom, bounds.y,bounds.height,this.viewport.y,frame.y,frame.height), zoom };
     }
     this.setSelection(nodes, edges); this.callbacks.onViewport?.(this.getViewport()); return true;
   }
@@ -272,7 +295,9 @@ export class DiagramCanvas {
     if (this.portHoverNodeId === nodeId) return;
     this.portHoverNodeId = nodeId;
     for (const ports of this.svg.querySelectorAll?.('.canvas-ports') || []) {
-      ports.classList.toggle('ports-hovered', ports.closest('[data-node-id]')?.getAttribute('data-node-id') === nodeId);
+      const hovered = ports.closest('[data-node-id]')?.getAttribute('data-node-id') === nodeId;
+      if (hovered && this.viewLayer) positionPorts(ports, this.viewLayer.nodes, this.viewport.zoom);
+      ports.classList.toggle('ports-hovered', hovered);
     }
     for (const control of this.svg.querySelectorAll?.('.canvas-fold-controls') || []) {
       const id=control.getAttribute('data-node-id');
@@ -385,7 +410,43 @@ export class DiagramCanvas {
     this.viewport.x = x - (x - this.viewport.x) * next / old;
     this.viewport.y = y - (y - this.viewport.y) * next / old;
     this.viewport.zoom = next;
-    this.render();
+    this.renderViewport();
+    this.callbacks.onViewport?.(this.getViewport());
+  }
+  resizeViewport() {
+    const { width, height } = this.svg.getBoundingClientRect();
+    if (!width || !height) return;
+    const previous = this.viewSize;
+    this.viewSize = { width, height };
+    if (!previous || this.action || (previous.width === width && previous.height === height)) return;
+    if (!previous.width || !previous.height) return this.fit();
+    this.cancelHover(false);
+    // Preserve the world point at the center, then keep a previously visible
+    // selection (or the nearest topic) clear of the toolbar without zooming.
+    const { x, y, zoom } = this.viewport;
+    let focus, priority = -1, distance = Infinity;
+    const consider = (bounds, rank) => {
+      const cx = x + (bounds.x + bounds.w / 2) * zoom, cy = y + (bounds.y + bounds.h / 2) * zoom;
+      if (cx < 0 || cx > previous.width || cy < 0 || cy > previous.height) return;
+      const d = Math.hypot(cx - previous.width / 2, cy - previous.height / 2);
+      if (rank > priority || (rank === priority && d < distance)) {
+        focus = bounds; priority = rank; distance = d;
+      }
+    };
+    const view = this.getVisibleDocument();
+    for (const node of view.nodes) consider(node, this.selectedNodes.has(node.id) ? 1 : 0);
+    for (const edge of view.edges) if (this.selectedEdges.has(edge.id)) {
+      const { labelX, labelY } = edgeGeometry(edge, view.nodes);
+      consider({ x: labelX, y: labelY, w: 0, h: 0 }, 1);
+    }
+    this.viewport.x += (width - previous.width) / 2;
+    this.viewport.y += (height - previous.height) / 2;
+    if (focus) {
+      const frame = this.fitFrame();
+      this.viewport.x = revealAxis(zoom, focus.x, focus.w, this.viewport.x, frame.x, frame.width);
+      this.viewport.y = revealAxis(zoom, focus.y, focus.h, this.viewport.y, frame.y, frame.height);
+    }
+    this.renderViewport();
     this.callbacks.onViewport?.(this.getViewport());
   }
   fitFrame() {
@@ -416,6 +477,7 @@ export class DiagramCanvas {
   }
   fit() {
     this.cancelHover(false);
+    this.viewSize = this.svg.getBoundingClientRect();
     const visible = this.getVisibleDocument(), bounds = diagramBounds(visible.nodes, 70);
     if (!visible.nodes.length) { const frame = this.fitFrame(); this.viewport = { x: frame.x + frame.width / 2, y: frame.y + frame.height / 2, zoom: 1 }; }
     else this.viewport = this.fittedViewport(bounds);
@@ -460,6 +522,49 @@ export class DiagramCanvas {
     markup += `<g data-drag-feedback="true" transform="translate(${(left - x) / zoom},${(top - y) / zoom}) scale(${1 / zoom})" pointer-events="none" aria-hidden="true"><rect width="${width}" height="24" rx="6" fill="#fff5fa" stroke="#efb5d1"/><text x="10" y="16" fill="#a61c61" font-size="12" font-weight="600" font-family="system-ui, sans-serif">${label}</text></g>`;
     return markup;
   }
+  edgeHandles(edge, geometry) {
+    const { zoom } = this.viewport;
+    const points=geometry.editPoints||geometry.points||[nodeAnchor(this.doc.nodes.find(n=>n.id===edge.source),edge.sourceSide),nodeAnchor(this.doc.nodes.find(n=>n.id===edge.target),edge.targetSide)];
+    const handle=(p,attrs,kind,title)=>`<g class="edge-handle" ${attrs} transform="translate(${p.x},${p.y}) scale(${1/zoom})" style="cursor:grab"><title>${title}</title><circle r="8" fill="transparent" pointer-events="all"/>${kind==='segment'?'<path class="handle-glyph" d="M0-3 3 0 0 3-3 0Z" fill="#eef0ff"/>':`<circle class="handle-glyph" r="${kind==='end'?2.8:2.5}" fill="${kind==='end'?'none':'white'}"/>`}</g>`;
+    const segmentHandles=points.slice(1).map((p,i)=>{
+      const origin=geometry.segmentHandles?.[i]||{x:(points[i].x+p.x)/2,y:(points[i].y+p.y)/2};
+      const length=Math.hypot(origin.x-points[i].x,origin.y-points[i].y)+Math.hypot(p.x-origin.x,p.y-origin.y);
+      return length*zoom<24?'':handle(origin,`data-edge-segment="${i}"`,'segment','拖动菱形点新增折点');
+    }).join('');
+    const bendHandles=edge.waypoints?.length?points.slice(1,-1).map((p,i)=>handle(p,`data-edge-point="${i}"`,'point','拖动圆点调整已有折点')).join(''):'';
+    return `<g data-edge-id="${esc(edge.id)}" data-edge-controls="true">${segmentHandles}${bendHandles}${handle(points[0],'data-edge-end="source"','end','拖动改接起点')}${handle(points.at(-1),'data-edge-end="target"','end','拖动改接终点')}</g>`;
+  }
+
+  // Only a pure camera move may reuse this render. Selection, content and
+  // transient drag/connection previews always rebuild their own SVG.
+  renderViewport() {
+    const layer = this.viewLayer;
+    if (!layer || this.pendingConnection || (this.action && this.action.type !== 'pan')) return this.render();
+    const { scene, grid, nodes } = layer;
+    const { x, y, zoom } = this.viewport;
+    const unit = 20 * zoom;
+    scene.setAttribute('transform', `translate(${x},${y}) scale(${zoom})`);
+    grid.setAttribute('x', x % unit);
+    grid.setAttribute('y', y % unit);
+    if (zoom !== layer.zoom) {
+      grid.setAttribute('width', unit);
+      grid.setAttribute('height', unit);
+      grid.querySelector('circle').setAttribute('r', zoom > .6 ? 1 : .7);
+      // Hidden ports cannot receive pointer events. Position them when
+      // revealed in setPortHover, rather than writing four transforms per node.
+      for (const group of scene.querySelectorAll('.ports-visible, .ports-hovered')) positionPorts(group, nodes, zoom);
+      for (const fold of scene.querySelectorAll('[data-fold-node]')) {
+        fold.setAttribute('transform', foldTransform(nodes.get(fold.getAttribute('data-fold-node')), zoom));
+      }
+      for (const hit of scene.querySelectorAll('[data-hit-width]')) {
+        hit.setAttribute('stroke-width', Math.max(Number(hit.getAttribute('data-hit-width')), 14 / zoom));
+      }
+      if (this.selectedNodes.size || this.selectedEdges.size) scene.querySelector('[data-selection-layer]').innerHTML = layer.selection();
+      layer.zoom = zoom;
+    }
+    this.updateCursor();
+  }
+
   render() {
     if (!this.doc) return;
     const view = branchVisibility(this.doc, this.collapsedNodes);
@@ -481,38 +586,23 @@ export class DiagramCanvas {
       const label = String(edge.label || '');
       const width = Math.min(440, Math.max(26, [...label].length * 9 + 16));
       const labelMarkup = label ? `<g data-edge-label="${esc(edge.id)}" transform="translate(${geometry.labelX},${geometry.labelY})" style="cursor:move"><rect x="${-width / 2}" y="-12" width="${width}" height="24" rx="5" fill="white"/><text text-anchor="middle" dominant-baseline="central" fill="${selected ? '#4f46e5' : '#596477'}" font-size="12" font-family="system-ui, sans-serif">${esc(label.length > 46 ? label.slice(0, 45) + '…' : label)}</text></g>` : '';
-      const points=geometry.editPoints||geometry.points||[nodeAnchor(this.doc.nodes.find(n=>n.id===edge.source),edge.sourceSide),nodeAnchor(this.doc.nodes.find(n=>n.id===edge.target),edge.targetSide)];
-      const handle=(p,attrs,kind,title)=>`<g class="edge-handle" ${attrs} transform="translate(${p.x},${p.y}) scale(${1/zoom})" style="cursor:grab"><title>${title}</title><circle r="8" fill="transparent" pointer-events="all"/>${kind==='segment'?'<path class="handle-glyph" d="M0-3 3 0 0 3-3 0Z" fill="#eef0ff"/>':`<circle class="handle-glyph" r="${kind==='end'?2.8:2.5}" fill="${kind==='end'?'none':'white'}"/>`}</g>`;
-      const segmentHandles=selected&&!this.readOnly?points.slice(1).map((p,i)=>{
-        const origin=geometry.segmentHandles?.[i]||{x:(points[i].x+p.x)/2,y:(points[i].y+p.y)/2};
-        const length=Math.hypot(origin.x-points[i].x,origin.y-points[i].y)+Math.hypot(p.x-origin.x,p.y-origin.y);
-        return length*zoom<24?'':handle(origin,`data-edge-segment="${i}"`,'segment','拖动菱形点新增折点');
-      }).join(''):'';
-      const bendHandles=selected&&!this.readOnly&&edge.waypoints?.length?points.slice(1,-1).map((p,i)=>handle(p,`data-edge-point="${i}"`,'point','拖动圆点调整已有折点')).join(''):'';
-      const handles=selected&&!this.readOnly?`<g data-edge-id="${esc(edge.id)}" data-edge-controls="true">${segmentHandles}${bendHandles}${handle(points[0],'data-edge-end="source"','end','拖动改接起点')}${handle(points.at(-1),'data-edge-end="target"','end','拖动改接终点')}</g>`:'';
       // Endpoint controls must sit above node ports, otherwise dragging an
       // existing endpoint starts a new connection instead of reconnecting it.
-      edgeControls.push(handles);
-      return `<g class="canvas-edge${this.editingLabel?.type === 'edge' && this.editingLabel.id === edge.id ? ' is-editing' : ''}" data-edge-id="${esc(edge.id)}" tabindex="0" role="button" aria-label="连线${label ? '：' + esc(label) : ''}"><path d="${esc(geometry.d)}" fill="none" stroke="transparent" stroke-width="${Math.max(lineWidth + 10, 14 / zoom)}" pointer-events="stroke"/><path data-edge-line="true" d="${esc(geometry.d)}" fill="none" stroke="${esc(color)}" stroke-width="${lineWidth}" stroke-linejoin="round" stroke-linecap="round" ${dashArray ? `stroke-dasharray="${esc(dashArray)}"` : ''} ${markerAttributes} pointer-events="none"/>${labelMarkup}</g>`;
+      if (selected && !this.readOnly) edgeControls.push(() => this.edgeHandles(edge, geometry));
+      return `<g class="canvas-edge${this.editingLabel?.type === 'edge' && this.editingLabel.id === edge.id ? ' is-editing' : ''}" data-edge-id="${esc(edge.id)}" tabindex="0" role="button" aria-label="连线${label ? '：' + esc(label) : ''}"><path d="${esc(geometry.d)}" fill="none" stroke="transparent" stroke-width="${Math.max(lineWidth + 10, 14 / zoom)}" data-hit-width="${lineWidth + 10}" pointer-events="stroke"/><path data-edge-line="true" d="${esc(geometry.d)}" fill="none" stroke="${esc(color)}" stroke-width="${lineWidth}" stroke-linejoin="round" stroke-linecap="round" ${dashArray ? `stroke-dasharray="${esc(dashArray)}"` : ''} ${markerAttributes} pointer-events="none"/>${labelMarkup}</g>`;
     }).join('');
     const containers = [], containerControls = [], foldControls = [];
     const nodes = view.nodes.map((node) => {
       const selected = this.selectedNodes.has(node.id);
       const connecting = this.pendingConnection?.nodeId === node.id || this.action?.type === 'connect' && this.action.nodeId === node.id;
       const ports = SIDES.map((side) => {
-        const anchor = anchors(node)[side];
-        // Controls sit beyond the selection frame even for inset outlines such
-        // as triangles or actors. Edge geometry still uses the real anchor.
-        const offset = 26 / zoom;
-        const px=side==='left'?-offset:side==='right'?node.w+offset:anchor.x-node.x,py=side==='top'?-offset:side==='bottom'?node.h+offset:anchor.y-node.y;
-        return `<g class="canvas-port" data-port="${side}" data-owner="${esc(node.id)}" transform="translate(${px},${py}) scale(${1/zoom})" style="cursor:crosshair"><title>${({top:'向上',right:'向右',bottom:'向下',left:'向左'})[side]}连接：拖动连线，停留连接邻近图形</title><circle r="8" fill="transparent"/><circle class="port-glyph" r="2.5" fill="white" stroke="#6366f1" stroke-width="1.2" pointer-events="none"/></g>`;
+        return `<g class="canvas-port" data-port="${side}" data-owner="${esc(node.id)}" transform="${portTransform(node, side, zoom)}" style="cursor:crosshair"><title>${({top:'向上',right:'向右',bottom:'向下',left:'向左'})[side]}连接：拖动连线，停留连接邻近图形</title><circle r="8" fill="transparent"/><circle class="port-glyph" r="2.5" fill="white" stroke="#6366f1" stroke-width="1.2" pointer-events="none"/></g>`;
       }).join('');
       const attributes = `data-node-id="${esc(node.id)}" transform="translate(${node.x},${node.y})"`;
       const opening = `<g class="canvas-node${selected ? ' is-selected' : ''}${this.editingLabel?.type === 'node' && this.editingLabel.id === node.id ? ' is-editing' : ''}" ${attributes} tabindex="0" role="button" aria-label="${esc(node.label || '未命名图形')}" aria-pressed="${selected}" style="cursor:${this.tool === 'connect' || this.formatPainter ? 'crosshair' : 'move'}">`;
       const markup = nodeMarkup(node, { highlighted: connecting || this.hover?.candidate?.nodeId === node.id, zoom, interactive: true });
       const branchCount = view.index.descendants.get(node.id) || 0, folded = view.folded.has(node.id);
-      const foldOffsetX = Math.max(16,21-node.w*zoom/2) / zoom;
-      const foldControl = view.index.valid && branchCount ? `<g data-fold-node="${esc(node.id)}" class="canvas-fold" role="button" tabindex="0" aria-label="${folded ? '展开' : '折叠'} ${esc(node.label || '未命名主题')} 的分支（${branchCount} 个主题）" aria-expanded="${!folded}" transform="translate(${node.w + foldOffsetX},${-30 / zoom}) scale(${1 / zoom})" style="cursor:pointer"><rect x="-12" y="-12" width="${folded ? 44 : 24}" height="24" rx="12" fill="white" stroke="#a99de6" stroke-width="1.3"/><path d="M-4 0h8${folded ? ' M0-4v8' : ''}" fill="none" stroke="#6553c5" stroke-width="1.6" pointer-events="none"/>${folded ? `<text x="18" y="4" text-anchor="middle" font-size="10" fill="#6553c5" font-family="system-ui,sans-serif" pointer-events="none">${branchCount > 99 ? '99+' : branchCount}</text>` : ''}</g>` : '';
+      const foldControl = view.index.valid && branchCount ? `<g data-fold-node="${esc(node.id)}" class="canvas-fold" role="button" tabindex="0" aria-label="${folded ? '展开' : '折叠'} ${esc(node.label || '未命名主题')} 的分支（${branchCount} 个主题）" aria-expanded="${!folded}" transform="${foldTransform(node, zoom)}" style="cursor:pointer"><rect x="-12" y="-12" width="${folded ? 44 : 24}" height="24" rx="12" fill="white" stroke="#a99de6" stroke-width="1.3"/><path d="M-4 0h8${folded ? ' M0-4v8' : ''}" fill="none" stroke="#6553c5" stroke-width="1.6" pointer-events="none"/>${folded ? `<text x="18" y="4" text-anchor="middle" font-size="10" fill="#6553c5" font-family="system-ui,sans-serif" pointer-events="none">${branchCount > 99 ? '99+' : branchCount}</text>` : ''}</g>` : '';
       if (foldControl) foldControls.push(`<g class="canvas-node canvas-fold-controls${folded || selected || this.portHoverNodeId===node.id ? ' fold-visible' : ''}" ${attributes}>${foldControl}</g>`);
       const controls = this.readOnly || this.editingLabel ? '' : `<g class="canvas-ports${connecting || this.tool === 'connect' ? ' ports-visible' : ''}${this.portHoverNodeId===node.id?' ports-hovered':''}">${ports}</g>`;
       if (isContainerShape(node.shape)) {
@@ -522,7 +612,8 @@ export class DiagramCanvas {
       }
       return `${opening}${markup}${controls}</g>`;
     }).join('');
-    let overlay = this.resizeMarkup();
+    const selection = () => edgeControls.map(draw => draw()).join('') + this.resizeMarkup();
+    let overlay = '';
     const connection = this.action?.type === 'connect' ? this.action : this.pendingConnection;
     if (connection) {
       const preview = this.connectionPreview(connection);
@@ -535,7 +626,12 @@ export class DiagramCanvas {
     }
     overlay += this.hoverMarkup();
     overlay += this.alignmentMarkup();
-    this.svg.innerHTML = `<style>.canvas-ports{opacity:0;pointer-events:none}.canvas-ports.ports-visible,.canvas-ports.ports-hovered{opacity:1;pointer-events:all}.canvas-port .port-glyph{transition:fill .12s}.canvas-port:hover .port-glyph{fill:#6366f1}.edge-handle .handle-glyph{stroke:#5264ed;stroke-width:1.2;pointer-events:none}.edge-handle:hover .handle-glyph{fill:#5264ed}.edge-handle:active{cursor:grabbing!important}.canvas-node:focus-visible{outline:none}.canvas-node:focus-visible [data-shape-outline]{stroke:#5264ed;stroke-width:2.5;vector-effect:non-scaling-stroke}.canvas-edge{cursor:pointer}[data-resize]{pointer-events:all}.resize-side .resize-glyph{opacity:0}.resize-side:hover .resize-glyph,.resize-side.is-active .resize-glyph{opacity:1}[data-resize]:hover .resize-glyph,[data-resize].is-active .resize-glyph{stroke:#5264ed;fill:#f2f3ff}.canvas-edge:focus-visible{outline:none}.canvas-edge:focus-visible path:first-child{stroke:#6366f1;stroke-opacity:.15}</style><defs><pattern id="${this.markerId}-grid" width="${unit}" height="${unit}" patternUnits="userSpaceOnUse" x="${x % unit}" y="${y % unit}"><circle cx="1" cy="1" r="${radius}" fill="#cdd3e0"/></pattern>${markerDefs.join('')}</defs><rect width="100%" height="100%" fill="#f8f9fc"/>${this.preferences.grid ? `<rect width="100%" height="100%" fill="url(#${this.markerId}-grid)"/>` : ''}<g transform="translate(${x},${y}) scale(${zoom})">${containers.join('')}${edges}${nodes}${containerControls.join('')}${edgeControls.join('')}${overlay}${foldControls.join('')}</g>${!this.doc.nodes.length ? '<g pointer-events="none"><text x="50%" y="46%" text-anchor="middle" fill="#475569" font-family="system-ui, sans-serif" font-size="20" font-weight="600">从一个想法开始</text><text x="50%" y="46%" dy="35" text-anchor="middle" fill="#8190a5" font-family="system-ui, sans-serif" font-size="14">点击左侧图形，或把它拖进画布</text></g>' : ''}`;
+    this.svg.innerHTML = `<style>.canvas-ports{opacity:0;pointer-events:none}.canvas-ports.ports-visible,.canvas-ports.ports-hovered{opacity:1;pointer-events:all}.canvas-port .port-glyph{transition:fill .12s}.canvas-port:hover .port-glyph{fill:#6366f1}.edge-handle .handle-glyph{stroke:#5264ed;stroke-width:1.2;pointer-events:none}.edge-handle:hover .handle-glyph{fill:#5264ed}.edge-handle:active{cursor:grabbing!important}.canvas-node:focus-visible{outline:none}.canvas-node:focus-visible [data-shape-outline]{stroke:#5264ed;stroke-width:2.5;vector-effect:non-scaling-stroke}.canvas-edge{cursor:pointer}[data-resize]{pointer-events:all}.resize-side .resize-glyph{opacity:0}.resize-side:hover .resize-glyph,.resize-side.is-active .resize-glyph{opacity:1}[data-resize]:hover .resize-glyph,[data-resize].is-active .resize-glyph{stroke:#5264ed;fill:#f2f3ff}.canvas-edge:focus-visible{outline:none}.canvas-edge:focus-visible path:first-child{stroke:#6366f1;stroke-opacity:.15}</style><defs><pattern id="${this.markerId}-grid" width="${unit}" height="${unit}" patternUnits="userSpaceOnUse" x="${x % unit}" y="${y % unit}"><circle cx="1" cy="1" r="${radius}" fill="#cdd3e0"/></pattern>${markerDefs.join('')}</defs><rect width="100%" height="100%" fill="#f8f9fc"/>${this.preferences.grid ? `<rect width="100%" height="100%" fill="url(#${this.markerId}-grid)"/>` : ''}<g data-viewport="true" transform="translate(${x},${y}) scale(${zoom})">${containers.join('')}${edges}${nodes}${containerControls.join('')}<g data-selection-layer="true">${selection()}</g>${overlay}${foldControls.join('')}</g>${!this.doc.nodes.length ? '<g pointer-events="none"><text x="50%" y="46%" text-anchor="middle" fill="#475569" font-family="system-ui, sans-serif" font-size="20" font-weight="600">从一个想法开始</text><text x="50%" y="46%" dy="35" text-anchor="middle" fill="#8190a5" font-family="system-ui, sans-serif" font-size="14">点击左侧图形，或把它拖进画布</text></g>' : ''}`;
+    this.viewLayer = overlay || this.hover || connection || (this.action && this.action.type !== 'pan') ? null : {
+      scene: this.svg.querySelector('[data-viewport]'),
+      grid: this.svg.querySelector('pattern'),
+      selection, zoom, nodes: new Map(view.nodes.map(node => [node.id, node]))
+    };
     this.updateCursor();
   }
 
@@ -643,7 +739,7 @@ export class DiagramCanvas {
     if (!['drag', 'node-click', 'edge-click', 'edge-label', 'edge-waypoint'].includes(this.action.type)) this.lastClick = null;
     this.action.pointerId = event.pointerId;
     try { this.svg.setPointerCapture(event.pointerId); } catch { /* Pointer already released. */ }
-    this.render();
+    if (this.action.type === 'pan') this.renderViewport(); else this.render();
   }
 
   pointerMove(event) {
@@ -654,7 +750,9 @@ export class DiagramCanvas {
     if (action.type === 'pan') {
       this.viewport.x = action.viewport.x + event.clientX - action.clientX;
       this.viewport.y = action.viewport.y + event.clientY - action.clientY;
+      this.renderViewport();
       this.callbacks.onViewport?.(this.getViewport());
+      return;
     } else {
       const dx = this.pointer.x - action.start.x;
       const dy = this.pointer.y - action.start.y;
@@ -735,6 +833,7 @@ export class DiagramCanvas {
     this.guides = [];
     this.pointer = this.toWorld(event.clientX, event.clientY);
     try { this.svg.releasePointerCapture(event.pointerId); } catch { /* No active capture. */ }
+    if (action.type === 'pan') { this.updateCursor(); return; }
     if (action.type === 'connect') {
       const hit = document.elementFromPoint(event.clientX, event.clientY);
       const target = hit?.closest('[data-port]') || hit;
@@ -836,7 +935,7 @@ export class DiagramCanvas {
     else {
       this.viewport.x -= (event.shiftKey && !event.deltaX ? event.deltaY : event.deltaX) * deltaScale;
       this.viewport.y -= (event.shiftKey && !event.deltaX ? 0 : event.deltaY) * deltaScale;
-      this.render();
+      this.renderViewport();
       this.callbacks.onViewport?.(this.getViewport());
     }
   }

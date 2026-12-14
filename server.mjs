@@ -3,7 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { Readable } from 'node:stream';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { openDatabase } from './server/sqlite.mjs';
 import { createAuth } from './server/auth.mjs';
 import { createModelSettings } from './server/model-settings.mjs';
@@ -24,6 +24,12 @@ const security = {
   'Cache-Control': 'no-store',
 };
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8' } });
+
+// GET and HEAD compare If-None-Match validators weakly, including a list
+// forwarded by an intermediary. Only existing JS/CSS files reach this check.
+function matchesAssetTag(header, etag) {
+  return header?.trim() === '*' || header?.split(',').some(value => value.trim().replace(/^W\//, '') === etag);
+}
 
 export async function createFlowlineServer({ env = process.env, diagnosticLogger } = {}) {
   const port = Number(env.PORT || 4173);
@@ -72,7 +78,7 @@ export async function createFlowlineServer({ env = process.env, diagnosticLogger
       if (!req.url?.startsWith('/') || req.url.startsWith('//')) { res.writeHead(400, security); res.end('Invalid URL'); return; }
       const url = new URL(req.url, origin);
       if (url.origin !== origin) { res.writeHead(400, security); res.end('Invalid URL'); return; }
-      let response;
+      let response, assetTag;
       if (url.pathname === '/api/health') {
         if (req.method !== 'GET') response = new Response(null, { status: 405, headers: { Allow: 'GET' } });
         else { db.sqlite.prepare('SELECT 1').get(); response = json({ ok: true, version, storage: 'sqlite', authentication: 'local' }); }
@@ -120,14 +126,24 @@ export async function createFlowlineServer({ env = process.env, diagnosticLogger
       }
       else {
         const asset = url.pathname === '/' ? '/index.html' : url.pathname === '/auth' ? '/auth.html' : url.pathname;
-        if (!/^\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(asset) || !mime[path.extname(asset)]) response = new Response('Not found', { status: 404 });
+        const extension = path.extname(asset);
+        if (!/^\/[a-zA-Z0-9_-][a-zA-Z0-9._-]*$/.test(asset) || !mime[extension]) response = new Response('Not found', { status: 404 });
         else {
-          try { const body = await fs.readFile(path.join(assets, asset.slice(1))); response = new Response(req.method === 'HEAD' ? null : body, { headers: { 'Content-Type': mime[path.extname(asset)] } }); }
+          try {
+            const body = await fs.readFile(path.join(assets, asset.slice(1)));
+            if (extension === '.js' || extension === '.css') {
+              assetTag = `"${createHash('sha256').update(body).digest('base64url')}"`;
+            }
+            const unchanged = assetTag && matchesAssetTag(req.headers['if-none-match'], assetTag);
+            response = new Response(unchanged || req.method === 'HEAD' ? null : body, {
+              status: unchanged ? 304 : 200, headers: { 'Content-Type': mime[extension] },
+            });
+          }
           catch (error) { if (error.code !== 'ENOENT') throw error; response = new Response('Not found', { status: 404 }); }
         }
       }
       if (!res.destroyed) {
-        let body = req.method === 'HEAD' ? undefined : Buffer.from(await response.arrayBuffer());
+        let body = req.method === 'HEAD' || response.status === 304 ? undefined : Buffer.from(await response.arrayBuffer());
         if (body && url.pathname.startsWith('/api/') && response.status >= 400 && response.headers.get('Content-Type')?.includes('application/json')) {
           try {
             const payload = JSON.parse(body);
@@ -138,6 +154,12 @@ export async function createFlowlineServer({ env = process.env, diagnosticLogger
         }
         const securedHeaders = new Headers(response.headers);
         for (const [name, value] of Object.entries(security)) securedHeaders.set(name, value);
+        // Unversioned URLs must be revalidated after every upgrade. Keep
+        // HTML, API responses, redirects and errors on the no-store default.
+        if (assetTag) {
+          securedHeaders.set('Cache-Control', 'private, no-cache');
+          securedHeaders.set('ETag', assetTag);
+        }
         securedHeaders.set('X-Request-Id', trace.requestId);
         securedHeaders.delete('Content-Length');
         const headers = Object.fromEntries(securedHeaders);

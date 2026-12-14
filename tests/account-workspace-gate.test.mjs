@@ -44,7 +44,7 @@ function harness(url = 'https://flowline.test/') {
     createTemplateStore: () => ({ list: () => [] }), clone: copy, createDiagram, validateDiagram, validateWorkspace, serializeDiagram, download: (blob, extension, name) => downloads.push({blob, extension, name}),
     collab: { resume() {}, hasPending:()=>false },
     cloud: {
-      reset() { snapshot = null; }, getSnapshot: () => snapshot, hasPending:()=>false,
+      reset() { snapshot = null; }, getRevision: () => snapshot ? 0 : null, hasPending:()=>false,
       async load(value) { loads.push(copy(value)); if (loadError) throw loadError; const result = typeof loaded === 'function' ? await loaded() : loaded; snapshot = copy(result); return { workspace: copy(result) }; },
       enqueue(value) { queued.push(copy(value)); }, async flush() {},
     },

@@ -26,3 +26,4 @@ dist/vendor-yjs.js
 
 dist/vendor-elk.js
 dist/vendor-compression.js
+desktop/

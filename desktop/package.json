@@ -1,0 +1,15 @@
+{
+  "name": "flowline-desktop-build",
+  "version": "1.5.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "prepare:app": "node prepare.mjs",
+    "pack:mac": "npm run prepare:app && electron-builder --config builder.cjs --mac dmg --publish never",
+    "pack:win": "npm run prepare:app && electron-builder --config builder.cjs --win nsis --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  }
+}

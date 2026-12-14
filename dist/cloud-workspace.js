@@ -1,4 +1,4 @@
-import { validateWorkspace } from './workspace-schema.js';
+import { MAX_WORKSPACE_BYTES, validateWorkspace } from './workspace-schema.js';
 import { withRequestId } from './request-error.js';
 
 const clone = value => value === null ? null : JSON.parse(JSON.stringify(value));
@@ -23,7 +23,7 @@ function httpError(response, body) {
   if (status === 401) return new CloudWorkspaceError('unauthorized', '登录状态已失效，请重新登录', { status, identityLost: true });
   if (status === 403) return new CloudWorkspaceError('access_denied', '当前账号没有工作区访问权限', { status, identityLost: true });
   if (status === 409 && code === 'account_changed') return new CloudWorkspaceError(code, '账号已切换，请重新加载当前账号的工作区', { status, identityLost: true });
-  if (status === 409) return new CloudWorkspaceError('revision_conflict', '云端已有更新，当前修改已保留。请先导出备份，再重新加载，避免覆盖其他窗口的修改', { status });
+  if (status === 409) return Object.assign(new CloudWorkspaceError('revision_conflict', '云端已有更新，当前修改已保留。请先导出备份，再重新加载，避免覆盖其他窗口的修改', { status }), { versionRejected: code === 'revision_conflict' });
   if (status === 429) {
     const raw = response.headers?.get('Retry-After');
     const parsed = /^\d+$/.test(raw || '') ? Number(raw) : Math.ceil((Date.parse(raw) - Date.now()) / 1000);
@@ -36,19 +36,19 @@ function httpError(response, body) {
   return new CloudWorkspaceError('server_error', '云端保存暂不可用，当前修改已保留，请稍后重新加载', { status });
 }
 
-export function workspaceChanges(base, next) {
-  const old = new Map(base.documents.map(document => [document.id, JSON.stringify(document)]));
+export function workspaceChanges(base, next, serialize = JSON.stringify) {
+  const old = new Map(base.documents.map(document => [document.id, serialize(document)]));
   const ids = new Set(next.documents.map(document => document.id));
-  const changes = { upsertDocuments: next.documents.filter(document => old.get(document.id) !== JSON.stringify(document)), deleteDocumentIds: base.documents.filter(document => !ids.has(document.id)).map(document => document.id) };
+  const changes = { upsertDocuments: next.documents.filter(document => old.get(document.id) !== serialize(document)), deleteDocumentIds: base.documents.filter(document => !ids.has(document.id)).map(document => document.id) };
   const order = next.documents.map(document => document.id);
   if (JSON.stringify(order) !== JSON.stringify(base.documents.map(document => document.id))) changes.documentOrder = order;
-  if (JSON.stringify(base.templates) !== JSON.stringify(next.templates)) changes.templates = next.templates;
+  if (serialize(base.templates) !== serialize(next.templates)) changes.templates = next.templates;
   if (base.currentId !== next.currentId) changes.currentId = next.currentId;
   return changes;
 }
 
 /** Identity-bound, serialized saves with bounded retries and optional tab-local draft recovery. */
-export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = () => {}, onIdentityLost = () => {}, debounceMs = 500, timeoutMs = 20000, autoRetryDelays = [1500, 4000, 10000], draftStore = null } = {}) {
+export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = () => {}, onIdentityLost = () => {}, onRemoteDocuments = null, debounceMs = 500, timeoutMs = 20000, autoRetryDelays = [1500, 4000, 10000], draftStore = null } = {}) {
   if (typeof fetchImpl !== 'function') throw new TypeError('工作区需要可用的网络请求方法');
   const delay = Number.isFinite(debounceMs) ? Math.max(0, debounceMs) : 500;
   const timeout = Number.isFinite(timeoutMs) ? Math.max(1, timeoutMs) : 20000;
@@ -56,9 +56,32 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
   let epoch = 0, current = null;
   const active = session => current === session && session.epoch === epoch;
   const assertActive = session => { if (!active(session)) throw cancelled(); };
+  // Cache only our own detached, validated snapshots. Caller-owned documents
+  // remain mutable and must be validated again on each edit.
+  const encoded = new WeakMap(), encoder = new TextEncoder();
+  function encoding(value) {
+    let entry = encoded.get(value);
+    if (!entry) {
+      const text = JSON.stringify(value);
+      entry = { text, bytes: encoder.encode(text).byteLength };
+      encoded.set(value, entry);
+    }
+    return entry;
+  }
+  const textOf = value => encoding(value).text;
+  const sameValue = (a,b) => a === b || textOf(a) === textOf(b);
+  const sameWorkspace = (a,b) => a === b || (a.currentId === b.currentId &&
+    a.documents.length === b.documents.length && sameValue(a.templates,b.templates) &&
+    a.documents.every((doc,index) => sameValue(doc,b.documents[index])));
   // An unacknowledged PUT remains dirty even after Undo returns to the previous base.
-  const dirty = session => !!session?.loaded && (!!session.saving || !!session.sent || !!session.recovery || session.latest.text !== session.confirmedText);
-  const result = session => ({ workspace: clone(session.latest.workspace), revision: session.revision, recovery: { recovered: session.recovered, conflict: !!session.recovery || session.error?.code === 'revision_conflict' } });
+  const dirty = session => !!session?.loaded && (!!session.saving || !!session.sent || !!session.recovery || !sameWorkspace(session.latest.workspace, session.confirmed));
+  function result(session) {
+    const snapshot = session.latest.workspace;
+    let detached;
+    // Most background acknowledgements only consume the revision.
+    return { get workspace() { return detached ??= clone(snapshot); }, revision: session.revision,
+      recovery: { recovered: session.recovered, conflict: !!session.recovery || session.error?.code === 'revision_conflict' } };
+  }
   function saveState(session = current) {
     return { lastSavedAt: session?.lastSavedAt || null, retryAt: session?.retryAt || 0, backupAvailable: !!session?.backupAvailable, backupError: session?.backupError || null, backupPending: !!session?.backupPending, recovered: !!session?.recovered, conflict: !!session?.recovery || session?.error?.code === 'revision_conflict', state: session?.status || 'idle', message: session?.message || '' };
   }
@@ -68,8 +91,8 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     try { onStatus(state, message, saveState(session)); } catch { /* Views cannot invalidate a confirmed write. */ }
   }
   function recordFor(session) {
-    if (session.recoveryRecord) return clone(session.recoveryRecord);
-    return { version: 1, subject: session.subject, revision: session.revision, base: JSON.parse(session.confirmedText), latest: clone(session.latest.workspace), sent: session.sent ? { workspace: clone(session.sent.workspace), revision: session.sent.revision } : null, lastSavedAt: session.lastSavedAt };
+    if (session.recoveryRecord) return session.recoveryRecord;
+    return { version: 1, subject: session.subject, revision: session.revision, base: session.confirmed, latest: session.latest.workspace, sent: session.sent, lastSavedAt: session.lastSavedAt };
   }
   function backup(session) {
     if (!draftStore || !session.loaded || !active(session) || session.invalidDraft) return;
@@ -81,7 +104,9 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
       session.backupError = error || okay === false ? '此标签页的草稿备份不可用，请及时导出备份' : null;
     };
     try {
-      const operation = pending ? draftStore.write(session.subject, recordFor(session)) : draftStore.remove(session.subject);
+      const operation = !pending ? draftStore.remove(session.subject)
+        : draftStore.writeSnapshot ? draftStore.writeSnapshot(session.subject, recordFor(session), textOf)
+        : draftStore.write(session.subject, clone(recordFor(session)));
       if (operation && typeof operation.then === 'function') {
         session.backupPending = true; session.backupAvailable = false;
         session.backupTask = Promise.resolve(operation).then(value => finish(value), () => finish(false, true)).then(() => {
@@ -118,7 +143,7 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     if (!previous) return;
     clearTimeout(previous.timer); stopRetry(previous);
     for (const controller of previous.controllers) controller.abort(cancelled());
-    previous.controllers.clear(); previous.latest = null; previous.confirmedText = null; previous.sent = null; previous.recovery = null; previous.recoveryRecord = null; previous.error = null; previous.rejected = null;
+    previous.controllers.clear(); previous.latest = null; previous.confirmed = null; previous.sent = null; previous.recovery = null; previous.recoveryRecord = null; previous.error = null; previous.rejected = null;
   }
   function scheduleRetry(session) {
     if (!active(session) || !session.loaded || !session.error?.retryable || session.retryCount >= retryDelays.length || !dirty(session)) return;
@@ -179,18 +204,18 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
   }
   const conflict = () => new CloudWorkspaceError('revision_conflict', '云端有其他修改，未同步草稿已保留。请先导出草稿，再选择采用云端版本');
   function adoptBase(session, remote) {
-    session.revision = remote.revision; session.confirmedText = JSON.stringify(remote.workspace);
+    session.revision = remote.revision; session.confirmed = remote.workspace;
     if (remote.capabilities) { session.capabilities = remote.capabilities; session.limits = remote.limits; }
   }
-  async function writeWorkspace(session, workspace, revision, base = JSON.parse(session.confirmedText)) {
+  async function writeWorkspace(session, workspace, revision, base = session.confirmed) {
     if (!session.capabilities.incremental) return readEnvelope(await request(session, 'PUT', { workspace, expectedRevision: revision }));
-    const saved = await request(session, 'PATCH', { expectedRevision: revision, changes: workspaceChanges(base, workspace) });
+    const saved = await request(session, 'PATCH', { expectedRevision: revision, changes: workspaceChanges(base, workspace, textOf) });
     if (!saved || !Number.isSafeInteger(saved.revision) || saved.revision !== revision + 1) throw invalidResponse();
     return { workspace, revision: saved.revision };
   }
-  function matchesBaseOrSent(remote, baseText, revision, sent) {
-    const text = JSON.stringify(remote.workspace);
-    return (remote.revision >= revision && text === baseText) || (!!sent && remote.revision > sent.revision && text === JSON.stringify(sent.workspace));
+  function matchesBaseOrSent(remote, base, revision, sent) {
+    return (remote.revision >= revision && sameWorkspace(remote.workspace, base)) ||
+      (!!sent && remote.revision > sent.revision && sameWorkspace(remote.workspace, sent.workspace));
   }
   async function reconcile(session) {
     // A GET that still sees the base does not prove an aborted PUT cannot commit later.
@@ -198,16 +223,15 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     // sent snapshot until that fence is acknowledged makes reload safe at every await.
     for (let attempt = 0; attempt < 3; attempt++) {
       const remote = readEnvelope(await request(session, 'GET')); assertActive(session);
-      if (!matchesBaseOrSent(remote, session.confirmedText, session.revision, session.sent)) throw conflict();
-      const remoteText = JSON.stringify(remote.workspace);
-      if (remoteText !== session.confirmedText || remote.revision > session.sent.revision) {
+      if (!matchesBaseOrSent(remote, session.confirmed, session.revision, session.sent)) throw conflict();
+      if (!sameWorkspace(remote.workspace, session.confirmed) || remote.revision > session.sent.revision) {
         adoptBase(session, remote); session.sent = null;
         session.lastSavedAt = new Date().toISOString(); backup(session); return;
       }
       try {
         const fenced = await writeWorkspace(session, remote.workspace, remote.revision, remote.workspace);
         assertActive(session);
-        if (fenced.revision !== remote.revision + 1 || JSON.stringify(fenced.workspace) !== remoteText) throw invalidResponse();
+        if (fenced.revision !== remote.revision + 1 || !sameWorkspace(fenced.workspace, remote.workspace)) throw invalidResponse();
         adoptBase(session, fenced); session.sent = null;
         session.lastSavedAt = new Date().toISOString(); backup(session); return;
       } catch (error) {
@@ -230,7 +254,7 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     const session = {
       epoch, subject: account.subject, account: { authenticated: true, allowed: true, role: account.role, subject: account.subject },
       capabilities: { incremental: false, history: false, trash: false }, limits: {}, backupGeneration: 0, backupPending: false, backupTask: Promise.resolve(),
-      loaded: false, revision: null, latest: null, confirmedText: null, sent: null, rejected: null, sequence: 0,
+      loaded: false, revision: null, latest: null, confirmed: null, sent: null, rejected: null, sequence: 0,
       loading: null, drain: null, saving: false, timer: null, error: null, controllers: new Set(),
       retryTimer: null, retryAt: 0, retryCount: 0, lastSavedAt: null, backupAvailable: false, backupError: null, invalidDraft: false, recovered: false, recovery: null, recoveryRecord: null,
     };
@@ -240,17 +264,18 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
       try {
         const loaded = readEnvelope(await request(session, 'GET')); assertActive(session);
         session.loaded = true; adoptBase(session, loaded);
-        session.latest = { workspace: loaded.workspace, text: session.confirmedText, sequence: 0 };
+        loaded.workspace.documents.forEach(encoding); encoding(loaded.workspace.templates);
+        session.latest = { workspace: loaded.workspace, sequence: 0 };
         const draft = await readDraft(session); assertActive(session);
         if (draft) {
-          const needsRecovery = !!draft.sent || JSON.stringify(draft.latest) !== JSON.stringify(draft.base);
-          if (needsRecovery && !matchesBaseOrSent(loaded, JSON.stringify(draft.base), draft.revision, draft.sent)) {
+          const needsRecovery = !!draft.sent || !sameWorkspace(draft.latest, draft.base);
+          if (needsRecovery && !matchesBaseOrSent(loaded, draft.base, draft.revision, draft.sent)) {
             session.recovery = draft.latest; session.recoveryRecord = draft; session.error = conflict();
           } else if (needsRecovery) {
-            session.latest = { workspace: draft.latest, text: JSON.stringify(draft.latest), sequence: ++session.sequence };
+            session.latest = { workspace: draft.latest, sequence: ++session.sequence };
             session.lastSavedAt = draft.lastSavedAt; session.recovered = true;
             // A pre-refresh PUT may still be running. A CAS write fences it when GET still sees its base.
-            if (draft.sent && loaded.revision === draft.sent.revision && JSON.stringify(loaded.workspace) === JSON.stringify(draft.base)) session.sent = clone(draft.sent);
+            if (draft.sent && loaded.revision === draft.sent.revision && sameWorkspace(loaded.workspace, draft.base)) session.sent = clone(draft.sent);
             backup(session); queueSave(session);
           } else backup(session);
         }
@@ -260,6 +285,29 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
       finally { session.loading = null; }
     });
     return session.loading;
+  }
+  // Retry only an explicitly rejected incremental edit to a single document.
+  // Never merge structural changes, uncertain writes or two edits to one diagram.
+  async function mergeOtherDocuments(session, sent) {
+    if (!sent.editedId || !onRemoteDocuments || !session.capabilities.incremental || session.latest !== sent) return false;
+    const base = session.confirmed;
+    const local = workspaceChanges(base, sent.workspace, textOf);
+    if (local.documentOrder || local.templates || local.upsertDocuments.length !== 1 || local.upsertDocuments[0].id !== sent.editedId) return false;
+    const remote = readEnvelope(await request(session, 'GET'));
+    assertActive(session);
+    if (session.latest !== sent || remote.revision <= session.revision || !remote.capabilities?.incremental) return false;
+    const other = workspaceChanges(base, remote.workspace, textOf);
+    if (other.documentOrder || other.templates || other.upsertDocuments.some(item => item.id === sent.editedId)) return false;
+    const merged = { ...remote.workspace, currentId: sent.editedId,
+      documents: remote.workspace.documents.map(item => item.id === sent.editedId ? local.upsertDocuments[0] : item) };
+    try { checkSize(merged); } catch { return false; }
+    if (onRemoteDocuments(sent.editedId, clone(other.upsertDocuments)) !== true) return false;
+    assertActive(session);
+    adoptBase(session, remote);
+    session.latest = { workspace: merged, sequence: ++session.sequence };
+    session.saving = false; session.sent = null;
+    backup(session);
+    return true;
   }
   function startDrain(session) {
     assertActive(session);
@@ -271,7 +319,7 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
         if (session.sent) { emit(session, 'saving', '正在确认上次保存结果'); await reconcile(session); }
         while (true) {
           assertActive(session);
-          if (session.latest.text === session.confirmedText) {
+          if (sameWorkspace(session.latest.workspace, session.confirmed)) {
             session.retryCount = 0; stopRetry(session); backup(session); emit(session, 'saved', '已保存到云端'); return result(session);
           }
           const sent = session.latest, revision = session.revision;
@@ -282,31 +330,59 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
           catch (error) {
             // Only this normal save has an explicit non-commit acknowledgement.
             // A rejected reconciliation fence cannot prove the original save failed.
+            if (error.versionRejected && await mergeOtherDocuments(session, sent)) continue;
             if (error.confirmedRejection) session.rejected = { error, sequence: sent.sequence, revision };
             throw error;
           }
           assertActive(session);
-          if (saved.revision !== revision + 1 || JSON.stringify(saved.workspace) !== sent.text) throw invalidResponse();
+          if (saved.revision !== revision + 1 || !sameWorkspace(saved.workspace, sent.workspace)) throw invalidResponse();
           adoptBase(session, saved); session.saving = false; session.sent = null;
           session.lastSavedAt = new Date().toISOString(); session.retryCount = 0; stopRetry(session);
-          if (session.latest.sequence === sent.sequence) session.latest = { workspace: saved.workspace, text: session.confirmedText, sequence: sent.sequence };
+          if (session.latest.sequence === sent.sequence) session.latest = { workspace: saved.workspace, sequence: sent.sequence };
           backup(session);
-          if (session.latest.text !== session.confirmedText) continue;
+          if (!sameWorkspace(session.latest.workspace, session.confirmed)) continue;
           emit(session, 'saved', '已保存到云端');
-          if (session.latest.text === session.confirmedText) return result(session);
+          if (sameWorkspace(session.latest.workspace, session.confirmed)) return result(session);
         }
       } catch (error) { session.saving = false; return fail(session, error); }
       finally { session.drain = null; }
     });
     return session.drain;
   }
-  function enqueue(value) {
+  function writable() {
     const session = current;
     if (!session?.loaded) throw new CloudWorkspaceError('workspace_not_loaded', '工作区尚未加载，请稍后再保存');
     if (session.recovery || session.error?.code === 'revision_conflict') throw session.error || conflict();
-    const workspace = validateWorkspace(value), text = JSON.stringify(workspace);
-    if (text === session.latest.text) return true;
-    session.latest = { workspace, text, sequence: ++session.sequence };
+    return session;
+  }
+  function enqueue(value) {
+    return stage(writable(), validateWorkspace(value));
+  }
+  // Only for edits to one existing diagram. Imports, template changes, adds
+  // and removals always go through the complete workspace validator.
+  function enqueueDocument(value) {
+    const session = writable(), previous = session.latest.workspace;
+    const index = previous.documents.findIndex(item => item.id === value?.id);
+    if (index < 0) throw new CloudWorkspaceError('workspace_invalid', '当前文件不在工作区中');
+    const single = validateWorkspace({version: 1, documents: [value], templates: [], currentId: value.id});
+    const documents = previous.documents.slice();
+    documents[index] = single.documents[0];
+    const workspace = { ...previous, documents, currentId: single.currentId };
+    checkSize(workspace);
+    return stage(session, workspace, single.currentId);
+  }
+  function checkSize(workspace) {
+    const { documents } = workspace;
+    // Count the UTF-8 bytes of the canonical JSON, including commas. The
+    // framing already includes both pairs of array brackets.
+    let bytes = encoder.encode(JSON.stringify({...workspace, documents: [], templates: []})).byteLength;
+    bytes += encoding(workspace.templates).bytes - 2 + documents.length - 1;
+    for (const item of documents) bytes += encoding(item).bytes;
+    if (bytes > MAX_WORKSPACE_BYTES) throw new CloudWorkspaceError('workspace_too_large', '账号工作区超过 32 MiB，请先导出备份并减少文件或模板');
+  }
+  function stage(session, workspace, editedId = null) {
+    if (sameWorkspace(workspace, session.latest.workspace)) return true;
+    session.latest = { workspace, editedId, sequence: ++session.sequence };
     clearTimeout(session.timer); session.timer = null; backup(session);
     if (session.error) { emit(session, 'error', session.error.message); return true; }
     if (!dirty(session)) { emit(session, 'saved', '已保存到云端'); return true; }
@@ -327,7 +403,7 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     if (!shouldApply() || session.sequence !== sequence || session.revision !== revision || dirty(session) || session.saving || session.drain) throw new CloudWorkspaceError('refresh_superseded', '读取期间有新修改，请保存后再刷新');
     if (remote.revision < revision) throw invalidResponse();
     adoptBase(session, remote);
-    session.latest = { workspace: remote.workspace, text: session.confirmedText, sequence: ++session.sequence };
+    session.latest = { workspace: remote.workspace, sequence: ++session.sequence };
     backup(session); emit(session, 'saved', '已读取最新作品'); return result(session);
   }
   async function flush() {
@@ -358,8 +434,8 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     if (!session?.loaded) throw new CloudWorkspaceError('workspace_not_loaded', '工作区尚未加载');
     if (!canDiscardRejected(session)) throw new CloudWorkspaceError('rejection_not_discardable', '这次保存结果尚不能安全放弃，或失败后已有新修改。请保留并导出草稿');
     clearTimeout(session.timer); stopRetry(session);
-    const workspace = JSON.parse(session.confirmedText);
-    session.latest = { workspace, text: session.confirmedText, sequence: ++session.sequence };
+    const workspace = session.confirmed;
+    session.latest = { workspace, sequence: ++session.sequence };
     session.sent = null; session.rejected = null; session.error = null; session.recovered = false; session.retryCount = 0;
     backup(session); emit(session, 'saved', '未应用的修改已放弃，已恢复上次确认保存的内容');
     return result(session);
@@ -373,12 +449,12 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     try { remote = readEnvelope(await request(session, 'GET')); assertActive(session); }
     catch (error) { if (error.identityLost) return fail(session, error); throw error; }
     clearTimeout(session.timer); stopRetry(session); adoptBase(session, remote);
-    session.latest = { workspace: remote.workspace, text: session.confirmedText, sequence: ++session.sequence };
+    session.latest = { workspace: remote.workspace, sequence: ++session.sequence };
     session.sent = null; session.recovery = null; session.recoveryRecord = null; session.error = null; session.recovered = false;
     backup(session); emit(session, 'saved', '已采用云端版本'); return result(session);
   }
   return {
-    load, enqueue, flush, retry, refresh, reset, discardRecovery, discardRejected, awaitBackup,
+    load, enqueue, enqueueDocument, flush, retry, refresh, reset, discardRecovery, discardRejected, awaitBackup,
     getCapabilities: () => ({ incremental: false, history: false, trash: false, ...current?.capabilities }),
     getLimits: () => ({ ...current?.limits }),
     getSnapshot: () => current?.latest ? clone(current.latest.workspace) : null,

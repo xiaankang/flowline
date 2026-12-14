@@ -543,18 +543,23 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
   }
   async function flush() {
     const session = current; if (!session?.loaded) throw new CollabError('not_loaded', '请先打开协作图');
-    assertActive(session);
-    if ((!canWrite(session.room) || session.unsyncedDraft) && pending(session)) throw new CollabError('read_only', '权限变更前的未同步修改不能上传，请导出副本');
-    if (session.paused && pending(session)) throw new CollabError('paused', '协作同步已暂停，请恢复连接后保存');
-    if (session.flight) await session.flight;
-    while (pending(session)) { assertActive(session); await sync(session); }
+    // A heartbeat or previous batch may finish after a pause, downgrade or
+    // room change. Recheck before draining each batch, without dropping it.
+    for (;;) {
+      assertActive(session);
+      if (pending(session)) {
+        if (!canWrite(session.room) || session.unsyncedDraft) throw new CollabError('read_only', '权限变更前的未同步修改不能上传，请导出副本');
+        if (session.paused) throw new CollabError('paused', '协作同步已暂停，请恢复连接后保存');
+      } else if (!session.flight) break;
+      await (session.flight || sync(session));
+    }
     drainRemote(); return { room: copy(session.room), diagram: snapshot(session) };
   }
   function retry() {
     const session = current; if (!session?.loaded) return Promise.reject(new CollabError('not_loaded', '请重新打开协作图'));
     if (session.retryAt > Date.now()) return Promise.reject(session.error);
     if (session.error && !session.error.retryable) return Promise.reject(session.error);
-    session.error = null; session.retryAt = 0; return sync(session).then(flush);
+    session.error = null; session.retryAt = 0; return sync(session).then(() => { assertActive(session); return flush(); });
   }
   function pause() { const session = current; if (!session) return; session.paused = true; clearTimeout(session.timer); session.timer = null; emit(session, 'paused', '协作同步已暂停'); }
   function resume() { const session = current; if (!session?.loaded) return; session.paused = false; schedule(session, 1); }

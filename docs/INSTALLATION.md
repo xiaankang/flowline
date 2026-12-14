@@ -1,17 +1,21 @@
 # 安装与升级
 
-个人和小团队使用单实例 Docker 即可。不需要安装数据库服务，也不需要在电脑上安装 Node.js。
+**在自己的电脑上画图**，请直接看 [Windows 和 macOS 桌面版安装指南](../desktop/README.md)。Windows x64 下载 `.exe`，Mac 下载适合自己芯片的 `.dmg`。Windows 包未签名，Apple 芯片和 Intel 两个 Mac 包均未公证。升级桌面版前先导出作品备份并退出应用。桌面版自带运行环境。
+
+**加入已有团队**，请在浏览器访问团队站点，或在桌面版选择「文件 → 连接团队服务器」。本机账号与团队账号独立，移动作品可通过 Flowline JSON 导出、导入。
+
+**搭建团队站点**，请按下文安装或升级 Docker 实例。可在个人电脑或服务器上运行，无需另装数据库或 Node.js。
 
 ## 首次安装
 
 1. 安装 Docker Desktop，或 Docker Engine 与 Compose **2.24.4 以上**。
 2. 打开 [GitHub Releases](https://github.com/xiaankang/flowline/releases/latest)，下载安装包及同名 `.sha256` 文件。Apple Silicon 和 ARM Linux 选择 `linux-arm64`；Intel / AMD 选择 `linux-amd64`。macOS 通过 Docker 的 Linux 容器运行。
-3. 在下载目录校验并解压。以下以 v1.4.0、ARM 为例：
+3. 在下载目录校验并解压。以下以 v1.5.0、ARM 为例，命令中的版本号须与所下载的文件一致。
 
    ```sh
-   shasum -a 256 -c flowline-v1.4.0-linux-arm64.tar.gz.sha256
-   tar -xzf flowline-v1.4.0-linux-arm64.tar.gz
-   cd flowline-v1.4.0-linux-arm64
+   shasum -a 256 -c flowline-v1.5.0-linux-arm64.tar.gz.sha256
+   tar -xzf flowline-v1.5.0-linux-arm64.tar.gz
+   cd flowline-v1.5.0-linux-arm64
    sh flowline.sh install
    ```
 
@@ -68,6 +72,8 @@ docker exec flowline-local-app-1 node scripts/backup.mjs
 
 Release 只从通过自动检查的 main 提交创建。CI 分别在原生 amd64、arm64 Linux runner 构建包、安装、创建合成账号与私人/协作数据、再次升级并读回会话、作品、作品集和成员权限。包内记录版本、提交、可移植镜像指纹和 SHA-256；发布时再次校验包内容及 GitHub 返回的资产摘要。
 
-这证明受测默认部署可以安装和升级，不代表所有第三方代理、存储驱动、操作系统版本或生产数据组合都已验证。
+Windows x64、macOS arm64 和 macOS x64 桌面包也由[同一条 CI 工作流](../.github/workflows/ci.yml)检查。每个平台分别验证全新安装和从 v1.4.0 桌面版升级，使用临时账号和隔离数据，重启后读回作品。升级检查只下载使用旧安装包，保留原版本附件。
+
+两种 Docker 包和三种桌面包的检查均须通过才可发布。具体结果见[对应提交的运行记录](https://github.com/xiaankang/flowline/actions/workflows/ci.yml)。这些检查覆盖默认配置，第三方代理、存储驱动和其他系统版本仍需按实际环境验证。
 
 1.3.2 使用镜像内容与运行配置的规范化指纹，避免 Linux Docker 与 Docker Desktop 的本地 Image ID 表示不同而误拒绝同一个包。1.3.0 / 1.3.1 包遇到此提示时不会替换旧服务，请直接使用 1.3.2 或更新版本的包。

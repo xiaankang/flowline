@@ -610,3 +610,70 @@ test('clean identity loss does not create an unnecessary recovery backup', async
   const h = harness(t); await h.load(); h.queue.push(response({error:{code:'unauthorized'}},401));
   await assert.rejects(h.cloud.refresh()); assert.equal(h.recoveries[0].hasPending, false); assert.equal(h.recoveries[0].workspace, null);
 });
+
+const incremental = (workspace, revision = 5) => response({ workspace, revision, capabilities: { incremental: true } });
+const conflict409 = () => response({ error: { code: 'revision_conflict' } }, 409);
+function twoWorks() {
+  const value = workspace('本页');
+  value.documents.push(workspace('另一页').documents[0]);
+  return value;
+}
+
+test('single-document saves isolate caller mutations, preserve previous snapshots and reject invalid edits', async t => {
+  const h = harness(t), original = twoWorks();
+  h.queue.push(incremental(original));
+  const loaded = await h.cloud.load(account('a'));
+  const item = original.documents[0];
+  item.nodes[0].label = '提交时的内容';
+  h.cloud.enqueueDocument(item);
+  item.nodes[0].label = '未提交的内容';
+  const current = h.cloud.getSnapshot();
+  assert.equal(current.documents[0].nodes[0].label, '提交时的内容');
+  assert.throws(() => h.cloud.enqueueDocument({ ...item, owner: 'someone' }), /归属字段/);
+  assert.throws(() => h.cloud.enqueueDocument({ ...item, id: 'missing' }), /不在工作区/);
+  assert.deepEqual(h.cloud.getSnapshot(), current);
+  h.queue.push(response({revision: 6}));
+  const saved = await h.cloud.flush();
+  assert.deepEqual(h.calls[1].payload.changes.upsertDocuments, [current.documents[0]]);
+  assert.equal(loaded.workspace.documents[0].nodes[0].label, '本页');
+  saved.workspace.documents[1].nodes[0].label = '外部写入';
+  assert.deepEqual(h.cloud.getSnapshot(), current);
+  h.cloud.enqueueDocument(current.documents[0]);
+  assert.equal(h.cloud.hasPending(), false);
+});
+
+test('a stale single-document edit retries once with a newer base, keeping other works intact', async t => {
+  const value = twoWorks(), remote = copy(value), applied = [];
+  remote.documents[1].nodes[0].label = '同账号另一窗口';
+  const h = harness(t, { onRemoteDocuments(id, updates) { applied.push({id, updates}); return true; } });
+  h.queue.push(incremental(value), conflict409(), incremental(remote, 6), response({revision: 7}));
+  await h.cloud.load(account('a'));
+  h.cloud.enqueueDocument(edited(value, '当前窗口').documents[0]);
+  const saved = await h.cloud.flush();
+  assert.deepEqual(h.calls.map(c => c.method), ['GET', 'PATCH', 'GET', 'PATCH']);
+  assert.equal(h.calls[3].payload.expectedRevision, 6);
+  assert.equal(h.calls[3].payload.changes.upsertDocuments.length, 1);
+  assert.deepEqual(saved.workspace.documents.map(d => d.nodes[0].label), ['当前窗口', '同账号另一窗口']);
+  assert.equal(applied[0].id, value.currentId);
+  applied[0].updates[0].name = '不能改变内部快照';
+  assert.deepEqual(h.cloud.getSnapshot(), saved.workspace);
+});
+
+for (const reason of ['same document', 'reorder', 'delete', 'newer edit', 'second rejection', 'editor changed', 'unknown 409']) {
+  test('single-document recovery stops safely on ' + reason, async t => {
+    const value = twoWorks(), remote = copy(value);
+    const h = harness(t, { onRemoteDocuments: () => reason !== 'editor changed' });
+    remote.documents[reason === 'same document' ? 0 : 1].nodes[0].label = '窗口外修改';
+    if (reason === 'reorder') remote.documents.reverse();
+    if (reason === 'delete') remote.documents.pop();
+    h.queue.push(incremental(value), reason === 'unknown 409' ? response({}, 409) : conflict409(), () => {
+      if (reason === 'newer edit') h.cloud.enqueueDocument(edited(value, '后来输入').documents[0]);
+      return incremental(remote, 6);
+    }, conflict409());
+    await h.cloud.load(account('a'));
+    h.cloud.enqueueDocument(edited(value, '保留草稿').documents[0]);
+    await assert.rejects(h.cloud.flush(), { code: 'revision_conflict' });
+    assert.equal(h.calls.length, reason === 'unknown 409' ? 2 : reason === 'second rejection' ? 4 : 3);
+    assert.equal(h.cloud.getRecovery().documents[0].nodes[0].label, reason === 'newer edit' ? '后来输入' : '保留草稿');
+  });
+}

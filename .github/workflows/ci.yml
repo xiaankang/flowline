@@ -132,10 +132,96 @@ jobs:
         if: always()
         run: docker compose -p flowline-uat down -v --remove-orphans
 
+  desktop:
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')
+    needs: [test, browser]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-latest
+            suffix: Windows-x64-Setup.exe
+            checksum: ed9a4902e7b677ca163edb7053bd74c1352f7e755860914de4fbb5a6f7c00940
+          - runner: macos-15
+            suffix: macOS-arm64.dmg
+            checksum: b6f6f54c3748b3fae8ae0c94de9c7de3036929a199fc008f4e03bb0ae6e820a7
+          - runner: macos-15-intel
+            suffix: macOS-x64.dmg
+            checksum: 7a8f0885172d155b70300c65dcd230abb33c1ad9ee9f325c00a5046c2f61a4ff
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: npm ci
+      - run: npm run vendor
+      - run: npm ci --prefix desktop
+      - run: node --test desktop/test/service.test.mjs desktop/test/origins.test.mjs desktop/test/publish.test.mjs
+      - run: npx playwright install chromium --only-shell
+      - run: node desktop/icons/build.mjs
+      - name: Verify the published v1.4.0 installer before running it
+        shell: bash
+        env:
+          SUFFIX: ${{ matrix.suffix }}
+          OLD_SHA: ${{ matrix.checksum }}
+        run: |
+          VERSION=$(node -p 'require("./package.json").version')
+          OLD="Flowline-1.4.0-$SUFFIX"
+          curl -fsSL --retry 3 -o "$OLD" "https://github.com/xiaankang/flowline/releases/download/v1.4.0/$OLD"
+          node --input-type=module -e 'import { sha256 } from "./scripts/package-release.mjs"; if (await sha256(process.argv[1]) !== process.env.OLD_SHA) throw Error("Baseline digest mismatch")' "$OLD"
+          echo "OLD=$OLD" >> "$GITHUB_ENV"
+          echo "INSTALLER=Flowline-$VERSION-$SUFFIX" >> "$GITHUB_ENV"
+      - name: Verify macOS clean install and upgrade from v1.4.0
+        if: runner.os == 'macOS'
+        run: |
+          npm run pack:mac --prefix desktop
+          bash desktop/test/mac-install.sh "desktop/out/$INSTALLER" "$OLD"
+      - name: Verify Windows clean install and upgrade from v1.4.0
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          npm run pack:win --prefix desktop
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $folder = Join-Path $env:RUNNER_TEMP 'FlowlineInstall'
+          $oldCopy = Join-Path $env:RUNNER_TEMP 'FlowlinePrevious'
+          function Install-FlowlinePackage($file) {
+            $installer = Resolve-Path -LiteralPath $file
+            $process = Start-Process -FilePath $installer -ArgumentList "/S /D=$folder" -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "Setup failed with $($process.ExitCode)" }
+          }
+          Install-FlowlinePackage "desktop/out/$env:INSTALLER"
+          node desktop/test/installed.mjs "$folder/Flowline.exe"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Install-FlowlinePackage $env:OLD
+          Copy-Item -Recurse -LiteralPath $folder -Destination $oldCopy
+          Install-FlowlinePackage "desktop/out/$env:INSTALLER"
+          node desktop/test/installed.mjs "$folder/Flowline.exe" "$oldCopy/Flowline.exe"
+      - name: Record the tested installer and revision
+        run: node desktop/publish.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-${{ matrix.suffix }}
+          path: |
+            desktop/out/${{ env.INSTALLER }}
+            desktop/out/${{ env.INSTALLER }}.sha256
+            desktop/out/${{ env.INSTALLER }}.build.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
   release:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')
-    needs: [test, browser, package]
+    needs: [test, browser, package, desktop]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -153,11 +239,7 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: output/releases
-      - name: Publish the tested release commit
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/release.mjs
-      - name: Upload and verify both versioned installation bundles
+      - name: Check all five packages before publishing and verify uploaded assets
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/publish-release-assets.mjs

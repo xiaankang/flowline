@@ -60,6 +60,8 @@ function harness(initialDoc) {
   vm.runInContext(section(app, 'function history()', 'function toast('), context);
   vm.runInContext(section(app, 'function persist()', 'const canvas ='), context);
   vm.runInContext(section(app, 'function addDocument(', 'function setTool('), context);
+  vm.runInContext("let field=null, editing=false; const onEditingChange=()=>{};" +
+    section(enhancements, '  function hasPendingText()', '  // Property fields'), context);
   vm.runInContext(section(enhancements, '  function finishEdit(', "  document.addEventListener('pointerdown'"), context);
   context.enhancedUI = { suspend: () => context.suspend() };
   vm.runInContext(section(app, "document.addEventListener('keydown',e=>{", "window.addEventListener('storage'"), context);
@@ -412,6 +414,89 @@ test('a damaged template library does not prevent current-file backup and is exp
   assert.equal(h.stored.get(c.TEMPLATE_KEY), raw);
   assert.ok(h.notices.some(message => message.includes('模板库无法读取') && message.includes('另行导出')));
 });
+
+test('restoring a near-limit workspace document preserves compact element IDs and all connections', async () => {
+  const h = workspaceBackupHarness(), c = h.context, incoming = createDiagram('blank');
+  incoming.nodes = Array.from({ length: 400 }, (_, i) =>
+    createNode('rect', 0, i * 70, { id: 'n' + i, label: '汉'.repeat(1590) }));
+  incoming.edges = incoming.nodes.slice(1).map((target, i) => createEdge('n' + i, target.id, { id: 'e' + i }));
+  const backup = validateWorkspace({ version: 1, currentId: incoming.id, documents: [incoming], templates: [] });
+  c.importWorkspaceBackup(backup);
+  await h.confirm.onclick();
+  const saved = h.readWorkspace(), copy = saved.documents[1];
+  assert.equal(saved.currentId, c.doc.id);
+  assert.notEqual(copy.id, incoming.id);
+  assert.deepEqual(copy.nodes, backup.documents[0].nodes);
+  assert.deepEqual(copy.edges, backup.documents[0].edges);
+});
+
+test('repeated backup restores keep same-name files, groups and template snapshots independent', async () => {
+  const h = workspaceBackupHarness(), c = h.context, templates = createTemplateStore(c.localStorage);
+  c.doc.nodes = [createNode('container', 0, 0, { id: 'p' }),
+    ...['a', 'b'].map((id, i) => createNode('rect', 10, 40 + i * 80, { id, parentId: 'p', groupId: 'g' }))];
+  c.doc.edges = [createEdge('a', 'b', { id: 'line' })];
+  const template = templates.save(c.doc, { name: '原始模板' });
+  c.exportWorkspace();
+  const backup = JSON.parse(await h.downloads[0].blob.text());
+  for (let i = 0; i < 2; i++) {
+    c.importWorkspaceBackup(backup);
+    await h.confirm.onclick();
+  }
+  const saved = h.readWorkspace(), entries = templates.list();
+  assert.equal(saved.documents.length, 3);
+  assert.equal(new Set(saved.documents.map(d => d.id)).size, 3);
+  assert.equal(entries.length, 3);
+  assert.equal(new Set(entries.map(t => t.id)).size, 3);
+  for (const copy of saved.documents) {
+    assert.equal(copy.name, c.doc.name);
+    assert.deepEqual(copy.nodes, template.diagram.nodes);
+    assert.deepEqual(copy.edges, template.diagram.edges);
+  }
+  c.documents[1].nodes[1].label = '仅更改第一份副本';
+  assert.deepEqual(c.doc.nodes, template.diagram.nodes);
+  assert.deepEqual(c.documents[2].nodes, template.diagram.nodes);
+  assert.deepEqual(backup.documents[0].nodes, template.diagram.nodes);
+  for (const entry of entries) assert.deepEqual(entry.diagram, template.diagram);
+});
+
+for (const outcome of ['confirmed', 'rejected', 'offline', 'conflict', 'prior-draft', 'new-edit', 'typing', 'changed-title', 'changed-account']) {
+  test('cloud backup restore only rolls back an isolated, rejected save: ' + outcome, async t => {
+    const h = workspaceBackupHarness(), c = h.context, before = c.documents, templates = c.cloudTemplates;
+    const base = validateWorkspace(c.workspaceSnapshot());
+    const template = createTemplateStore(c.localStorage).save(c.doc, { name: '导入模板' });
+    const backup = { ...base, templates: [template] };
+    c.workspaceMode = 'cloud'; c.outlineUI = null;
+    c.cloud = createCloudWorkspace({ debounceMs: 60000, retryDelays: [], fetchImpl: async (url, options) => {
+      if (options.method === 'GET') return Response.json({ workspace: base, revision: 1 });
+      if (outcome === 'confirmed') return Response.json({ workspace: JSON.parse(options.body).workspace, revision: 2 });
+      if (outcome === 'offline') throw new Error('dropped response');
+      if (outcome === 'conflict') return Response.json({ error: { code: 'revision_conflict' } }, { status: 409 });
+      if (outcome === 'new-edit') { c.doc.name = '已排队的编辑'; c.cloud.enqueueDocument(c.doc); }
+      if (outcome === 'typing') c.enhancedUI.hasPendingText = () => true;
+      if (outcome === 'changed-title') c.doc.name = '尚未排队的编辑';
+      if (outcome === 'changed-account') c.account.subject = 'another-account';
+      return Response.json({ error: { code: 'workspace_too_large', message: '服务器拒绝了导入' } }, { status: 413 });
+    } });
+    t.after(() => c.cloud.reset());
+    await c.cloud.load({ authenticated: true, allowed: true, role: 'member', subject: c.account.subject });
+    if (outcome === 'prior-draft') { c.doc.name = '导入前的草稿'; c.cloud.enqueueDocument(c.doc); }
+    c.importWorkspaceBackup(backup);
+    await h.confirm.onclick();
+    assert.equal(h.notices.includes('备份已恢复为独立副本'), outcome === 'confirmed');
+    assert.equal(c.cloud.hasPending(), !['confirmed', 'rejected'].includes(outcome));
+    if (outcome === 'rejected') {
+      assert.equal(c.documents, before); assert.equal(c.cloudTemplates, templates);
+      assert.deepEqual(c.cloud.getSnapshot(), base); assert.equal(c.cloud.getError(), null);
+      assert.ok(h.notices.includes('服务器拒绝了导入'));
+    } else {
+      assert.equal(c.documents.length, 2); assert.equal(c.cloudTemplates.length, 1);
+      assert.equal(c.cloud.getSnapshot().documents.length, 2);
+      if (outcome === 'prior-draft') assert.equal(c.cloud.getSnapshot().documents[0].name, '导入前的草稿');
+      if (outcome === 'new-edit') assert.equal(c.cloud.getSnapshot().documents[0].name, '已排队的编辑');
+      if (outcome === 'changed-title') assert.equal(c.doc.name, '尚未排队的编辑');
+    }
+  });
+}
 
 for (const changedKey of ['workspace', 'templates', 'blocked']) {
   test(`backup import refuses ${changedKey} changes from another window after the confirmation preview`, async () => {

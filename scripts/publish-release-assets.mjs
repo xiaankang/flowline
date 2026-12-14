@@ -1,3 +1,4 @@
+import { desktopAssets } from '../desktop/publish.mjs';
 import { openAsBlob } from 'node:fs';
 import { readFile, lstat } from 'node:fs/promises';
 import path from 'node:path';
@@ -82,6 +83,7 @@ export async function releaseAssets(directory, version, revision) {
 }
 export async function uploadReleaseAssets(plan, directory, { token, fetchImpl = fetch } = {}) {
   const assets = await releaseAssets(directory, plan.version, plan.sha);
+  assets.push(...await desktopAssets(directory, plan.version, plan.sha));
   // Reuse the create-only publisher's commit, tag, notes and main-branch checks.
   await publishRelease(plan, { token, fetchImpl });
   const base = `https://api.github.com/repos/${plan.repository}`;

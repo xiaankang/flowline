@@ -233,10 +233,14 @@ test('CI release privileges are confined to the successful main-push release job
   const condition = releaseJob.match(/^    if: >-\r?\n {6}([^\r\n]+)\r?\n/m);
   assert.ok(condition, 'release condition must use a YAML folded block');
   assert.equal(condition[1], "github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')");
-  assert.match(releaseJob, /needs: \[test, browser, package\]/);
+  assert.match(releaseJob, /needs: \[test, browser, package, desktop\]/);
   assert.match(releaseJob, /permissions:\n      contents: write/);
   assert.match(releaseJob, /ref: \$\{\{ github\.sha \}\}/);
   assert.match(releaseJob, /persist-credentials: false/);
-  assert.match(releaseJob, /run: node scripts\/release\.mjs/);
+  assert.match(testJob, /bash desktop\/test\/mac-install\.sh "desktop\/out\/\$INSTALLER" "\$OLD"/);
+  assert.match(testJob, /node desktop\/test\/installed\.mjs "\$folder\/Flowline\.exe" "\$oldCopy\/Flowline\.exe"/);
+  assert.match(testJob, /run: node desktop\/publish\.mjs/);
+  assert.doesNotMatch(releaseJob, /run: node scripts\/release\.mjs/);
+  assert.match(releaseJob, /run: node scripts\/publish-release-assets\.mjs/);
   assert.doesNotMatch(releaseJob, /\$\{\{\s*github\.event\.head_commit\.message/);
 });

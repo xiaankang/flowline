@@ -115,7 +115,7 @@ function wireAccountRefresh(h, initialAccount) {
     homeVisible: false, dashboardReady: true, location: {pathname:'/',search:'',hash:''}, signInDestination:()=>'/auth', documents: [h.source], doc: h.source, currentId: h.source.id, clipboard: null, histories: new Map(), fileFilters: {}, cloudTemplates: [],
     clone: value => structuredClone(value), createDiagram,
     clearedClipboardSubjects: [], graphClipboard: { clear(subject) { context.clearedClipboardSubjects.push(subject); } },
-    cloud: { reset() {}, getSnapshot: () => null, load: async () => ({ workspace: { documents: [h.source], currentId: h.source.id, templates: [] } }) },
+    cloud: { reset() {}, getRevision: () => null, load: async () => ({ workspace: { documents: [h.source], currentId: h.source.id, templates: [] } }) },
     collab: { resume() {} }, accountUI: { update() {} },
     enhancedUI: { finishEdit() {}, closeMenus() {} }, canvas: { cancelAction() {}, setFormatPainter() {}, setDocument() {}, setSelection() {} },
     document: { createElement: () => ({}) },

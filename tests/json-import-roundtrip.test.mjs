@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { createDiagram, createNode, createEdge, serializeDiagram, validateDiagram, clone, uid, SHAPES } from '../dist/model.js';
 import { EDGE_ROUTES, EDGE_STYLES, EDGE_ARROWS } from '../dist/elements-ui.js';
+import { validateWorkspace } from '../dist/workspace-schema.js';
 
 const app = fs.readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
 function section(from, to) {
@@ -43,6 +44,7 @@ function harness(original = approvalFixture()) {
     doc: canvas.doc, documents: [canvas.doc], histories: new Map(), canvas,
     document: { activeElement: null, querySelector: () => null }, enhancedUI: { suspend() {} }, activeRoom: null,
     workspaceMode: 'local', storageBlocked: false, KEY: 'flowline.workspace.v1',
+    workspaceLocked: false, account: null, cloudTemplates: [], cloudLocalError: null, outlineUI: null, validateWorkspace,
     $: selector => selector === '#import-file' ? fileInput : status,
     localStorage: { getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value) },
     canEdit: () => true, createDiagram, validateDiagram, serializeDiagram, createNode, createEdge, clone, uid, SHAPES,
@@ -55,6 +57,12 @@ function harness(original = approvalFixture()) {
   vm.runInContext(section('function history()', 'function toast('), c);
   vm.runInContext(section('function persist()', 'const canvas ='), c);
   vm.runInContext(section('function switchDoc(', 'function addDocument('), c);
+  vm.runInContext(section('function dashboardScope()', 'function dashboardState()'), c);
+  vm.runInContext(section('function assertDashboardScope(', 'async function fetchDashboardRooms('), c);
+  vm.runInContext(section('function workspaceSnapshot()', 'function renderCloudSaveStatus('), c);
+  vm.runInContext(section('function flushEditors()', 'async function applyDocumentChange('), c);
+  vm.runInContext(section('async function importExternalDocuments(', 'function renderEditingStatus('), c);
+  vm.runInContext(section('function exportWorkspace()', 'function importLocalWorkspace()'), c);
   vm.runInContext(section('function updateProperty(', 'let lastFocus;'), c);
   vm.runInContext(section('function updateEdgeProperty(', 'function removeSelected('), c);
   vm.runInContext(section('async function exportDocument(', 'function confirmDeleteFile('), c);
@@ -154,7 +162,7 @@ for (const [name, fixture, message] of invalidCases) test(`single-file import re
   assert.equal(h.notices.some(text => text.includes('导入成功')), false);
 });
 
-test('a JSON file larger than 40 MiB is rejected before reading and leaves originals unchanged', async () => {
+test('ordinary JSON above 40 MiB is rejected without reading the whole file', async () => {
   const h = harness(), before = clone(h.c.documents), disk = h.disk();
   const file = new File([' '.repeat(40*1048576+1)], 'too-large.json', { type: 'application/json' });
   file.text = () => assert.fail('oversized file must be rejected before reading');
@@ -162,6 +170,91 @@ test('a JSON file larger than 40 MiB is rejected before reading and leaves origi
   assert.deepEqual(clone(h.c.documents), before); assert.equal(h.disk(), disk);
   assert.ok(h.notices.some(text => text.includes('导入文件超过 40 MiB')));
 });
+
+test('workspace downloads are compact and old indented backups can cross the ordinary file limit', async () => {
+  const h = harness();
+  h.c.workspaceMode = 'cloud';
+  h.c.exportWorkspace();
+  const raw = await h.downloads[0].blob.text(), backup = JSON.parse(raw);
+  assert.equal(raw, JSON.stringify(backup));
+  const accepted = [];
+  h.c.importWorkspaceBackup = value => accepted.push(validateWorkspace(value));
+  await h.importFile(fileFrom(raw));
+  // Exercise the file-size guard with the two historical key orders, without
+  // allocating another large workspace in the unit test.
+  for (const data of [backup, validateWorkspace(backup)]) {
+    const old = fileFrom(JSON.stringify(data, null, 2));
+    Object.defineProperty(old, 'size', { value: 40*1048576+1 });
+    await h.importFile(old);
+  }
+  assert.equal(accepted.length, 3);
+  for (const value of accepted) assert.deepEqual(value, validateWorkspace(backup));
+  const enormous = { size: 193*1048576, name: 'large.json', slice: () => assert.fail('unexpected read') };
+  await h.importFile(enormous);
+  assert.match(h.notices.at(-1), /超过 40 MiB/);
+  assert.equal(accepted.length, 3);
+});
+
+test('a valid diagram larger than the storage limit leaves the saved file and editor usable', async () => {
+  const h = harness(), initial = h.c.doc, disk = h.disk();
+  const large = createDiagram('blank');
+  large.nodes = Array.from({ length: 400 }, () => createNode('rect', 0, 0, { label:'字'.repeat(1800) }));
+  await h.importFile(fileFrom(large));
+  assert.match(h.notices.at(-1), /2 MiB/);
+  assert.equal(h.c.documents.length, 1);
+  assert.equal(h.c.doc, initial); assert.equal(h.canvas.doc, initial);
+  assert.equal(h.disk(), disk); assert.equal(h.c.histories.size, 1);
+  h.c.doc.name = '继续编辑'; h.c.commit();
+  assert.equal(h.reload().doc.name, '继续编辑');
+});
+
+test('a failed local write does not open or retain a phantom import', async () => {
+  const h = harness(), initial = h.c.doc, disk = h.disk();
+  h.c.localStorage.setItem = () => { throw Object.assign(new Error('quota'), {name:'QuotaExceededError'}); };
+  await h.importFile(fileFrom(approvalFixture()));
+  assert.match(h.notices.at(-1), /导入未能保存/);
+  assert.equal(h.c.documents.length, 1); assert.equal(h.c.doc, initial);
+  assert.equal(h.canvas.doc, initial); assert.equal(h.disk(), disk);
+  assert.equal(h.notices.some(text => text.includes('导入成功')), false);
+});
+
+for (const outcome of ['confirmed', 'rejected', 'offline', 'newer-edit']) {
+  test('cloud import waits for acknowledgement and protects drafts: ' + outcome, async () => {
+    const h = harness(), previous = h.c.doc;
+    const staged = Promise.withResolvers(), ack = Promise.withResolvers();
+    let discarded = false;
+    h.c.workspaceMode = 'cloud';
+    h.c.cloud = {
+      hasPending: () => false,
+      getError: () => null,
+      enqueue(candidate) {
+        assert.equal(h.c.documents.length, 1);
+        assert.equal(h.c.doc, previous);
+        staged.resolve(validateWorkspace(candidate));
+      },
+      flush: () => ack.promise,
+      discardRejected: () => { discarded = true; },
+    };
+    const importing = h.importFile(fileFrom(approvalFixture()));
+    const candidate = await staged.promise;
+    assert.equal(candidate.documents.length, 2);
+    assert.equal(candidate.currentId, h.c.doc.id);
+    assert.deepEqual(h.notices, []);
+    if (outcome === 'confirmed') ack.resolve();
+    else {
+      if (outcome === 'newer-edit') h.c.doc.name = '正在编辑的标题';
+      h.c.cloud.getError = () => ({discardable:outcome !== 'offline'});
+      ack.reject(new Error('上传未完成'));
+    }
+    await importing;
+    assert.equal(h.notices.some(text => text.includes('导入成功')), outcome === 'confirmed');
+    assert.equal(discarded, outcome === 'rejected');
+    assert.equal(h.c.documents.length, discarded ? 1 : 2);
+    assert.equal(h.canvas.doc, h.c.doc);
+    assert.equal(h.c.doc.id, discarded ? previous.id : candidate.currentId);
+    if (outcome === 'newer-edit') assert.equal(h.c.doc.name, '正在编辑的标题');
+  });
+}
 
 test('the 200-file workspace limit rejects import without changing originals or active file', async () => {
   const h = harness();

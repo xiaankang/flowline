@@ -7,7 +7,7 @@
 **开源、可自托管的 AI 绘图与思维整理工作台。**
 
 流程图 · 思维导图 · 多人协作<br />
-MIT 开源 · Docker 自托管 · 自选模型 · AI 生成后继续编辑
+MIT 开源 · Windows / macOS 桌面版 · Docker 自托管 · 自选模型 · AI 生成后继续编辑
 
 Open-source, self-hosted AI diagramming & mind mapping.<br />
 Bring your own model. Generate, edit, collaborate.
@@ -39,15 +39,16 @@ https://github.com/user-attachments/assets/281c120b-6c17-482c-8678-e013b6a95c07
 
 **从一段描述到一张能继续打磨的图。** 输入文字或粘贴大纲，让 AI 生成节点与连线；随后直接改字、拖动图形、调整连线和布局，保存后继续编辑，也可以邀请朋友一起完善。
 
-**当前版本 [v1.4.0](https://github.com/xiaankang/flowline/releases/tag/v1.4.0)** · 思维导图自动排版、双人同时添加分支、星夜登录页。完整变化见[更新记录](CHANGELOG.md)。
+**v1.5.0** · 保存状态更清楚，千节点画布平移更顺畅，桌面作品可导出到团队站点继续协作。[查看变化](CHANGELOG.md) · [下载已发布版本](https://github.com/xiaankang/flowline/releases/latest)
 
 | 你现在想做什么 | 从这里开始 |
 | :--- | :--- |
 | 已有可访问的 Flowline，开始画第一张图 | [用户使用手册](docs/USER_GUIDE.md)：从注册到编辑、保存、AI 与协作。 |
-| 在自己的电脑或服务器安装 | [快速开始](#quick-start)、[备份与维护](#maintenance)、[安全部署边界](SECURITY.md#部署边界)。 |
+| 在 Windows 或 Mac 上直接使用 | [桌面版下载与安装](desktop/README.md)，作品保存在本机，可连接团队服务器。 |
+| 为团队部署服务器 | [快速开始](#quick-start)、[备份与维护](#maintenance)、[安全部署边界](SECURITY.md#部署边界)。 |
 | 了解实现、评估是否适合自己的场景 | [技术架构图](docs/ARCHITECTURE.md)、[当前能力与下一步计划](docs/PRODUCT_STATUS.md)。 |
 
-当前适合个人与小团队自托管使用。默认采用单实例部署；公网运维、浏览器兼容性及账号自助能力的范围见[产品状态说明](docs/PRODUCT_STATUS.md)。
+个人可直接使用桌面版，小团队可自行部署单实例服务。公网运维、浏览器兼容性及账号自助能力的范围见[产品状态说明](docs/PRODUCT_STATUS.md)。
 
 <a id="why-flowline"></a>
 
@@ -141,7 +142,21 @@ https://github.com/user-attachments/assets/281c120b-6c17-482c-8678-e013b6a95c07
 
 ## 快速开始
 
-推荐从 [Release](https://github.com/xiaankang/flowline/releases/latest) 下载对应平台的安装包：Apple Silicon / ARM 服务器选 `arm64`，Intel / AMD 选 `amd64`。需要 Docker Desktop / Docker Engine 和 **Compose v2.24.4+**，无需安装 Node.js。
+### 个人使用 · Windows 和 macOS
+
+在 [GitHub 下载页](https://github.com/xiaankang/flowline/releases/latest) 展开 **Assets**，选下面对应的安装包。桌面版自带运行环境，首次打开时直接创建本机账号。
+
+| 电脑 | 文件名后缀 |
+| --- | --- |
+| Windows 64 位（Intel / AMD） | `Windows-x64-Setup.exe` |
+| Mac，Apple 芯片（M 系列） | `macOS-arm64.dmg` |
+| Mac，Intel 处理器 | `macOS-x64.dmg` |
+
+Windows 包未签名，两个 Mac 包均未公证。请先核对来源，按[桌面版说明](desktop/README.md)校验文件。作品默认保存在这台电脑上。要和同事一起编辑，先导出 JSON，再通过「文件 → 连接团队服务器」登录团队站点，导入文件并创建协作副本。
+
+### 团队自托管 · Docker
+
+从 [Release](https://github.com/xiaankang/flowline/releases/latest) 下载 Docker 部署包。Apple 芯片或 ARM 服务器选 `linux-arm64`，Intel / AMD 选 `linux-amd64`。需要 Docker Desktop 或 Docker Engine 和 **Compose v2.24.4+**，无需安装 Node.js。
 
 解压后进入版本目录，执行 `sh flowline.sh install`。已有实例则执行 `sh flowline.sh upgrade`：先备份并校验，再保留数据卷、配置与原端口升级。完整命令见[安装与升级](docs/INSTALLATION.md)。
 
@@ -155,7 +170,7 @@ docker compose up -d --build
 
 打开 **[http://localhost:4173](http://localhost:4173)**，先登录或注册，随后进入自己的作品工作台。新账号没有预置作品，点击“新建作品”开始绘图。首次构建需要下载依赖；可用 `docker compose ps` 查看服务状态。
 
-### 创建自己的账号空间
+### 初始化 Docker 实例和账号
 
 1. 打开 [登录页面](http://localhost:4173/auth)。首次安装会显示管理员初始化入口。
 2. 在终端读取本机初始化口令：
@@ -268,15 +283,18 @@ FLOWLINE_LLM_ALLOWED_ORIGINS=http://host.docker.internal:11434
 
 | 空间 | 保存位置 | 可见范围 |
 | :--- | :--- | :--- |
+| **桌面版本机工作台** | 这台电脑的当前系统用户目录 | 本机账号，连接团队服务器不会自动上传作品。 |
 | **浏览器工作台** | 当前浏览器 | 当前浏览器中的本地文件，不自动迁移到账号。 |
 | **私有云空间** | 你部署的服务端 Docker 数据卷 | 当前登录账号；这里的“云”不代表项目作者提供的托管服务。 |
 | **协作文件** | 你部署的服务端 Docker 数据卷 | 被房主邀请的成员，按编辑或只读权限访问。 |
 
 获得实例访问资格，不代表能查看其他人的私人文件。管理员能管理成员资格，应用接口同样不会向管理员开放别人的私人空间。持有主机或数据卷管理权限的人能访问服务数据，账号权限不构成对主机管理员的隔离。
 
+改字后按 **Enter** 确认，等到 **已保存** 再关闭页面。若两个窗口修改同一份私人图并提示冲突，先在 **保存详情** 中下载备份，再查看最新版本。详见[保存和恢复](docs/USER_GUIDE.md#saving)。
+
 ### 和朋友一起编辑
 
-打开私人图，创建**独立协作副本**，再邀请成员。协作中的修改不会自动改写私人原图。
+在团队站点打开私人图，创建**独立协作副本**，再邀请成员。协作中的修改不会自动改写私人原图。
 
 - **一起编辑**：基于 Yjs 增量同步，支持编辑与只读成员。
 - **个人撤销**：撤销本人的操作；同伴已改写相关内容时，冲突操作会取消或跳过，避免整图回退覆盖新修改。
@@ -308,11 +326,12 @@ FLOWLINE_LLM_ALLOWED_ORIGINS=http://host.docker.internal:11434
 | :--- | :--- |
 | 单张图 | 1000 个节点、3000 条连线、2 MiB |
 | 私人空间 | 200 份文档、30 个个人模板，活跃内容共 32 MiB |
+| 导入文件 | 普通文件最大 40 MiB。可识别的旧版缩进空间备份最大 192 MiB，导入后仍受私人空间容量限制。 |
 | 图片导出 | SVG / PNG |
 | 完整图数据备份 | JSON |
 | 文件互通 | draw.io 导入 / 导出；Markdown / TXT 大纲导入，合法脑图导出 Markdown；Flowline 可编辑 PNG 导入 |
 
-历史与回收站使用单独预算。完整备份推荐 JSON，不要把截图作为唯一数据备份。
+历史与回收站使用单独预算。单图和私人作品可导出 JSON，协作图需单独导出。恢复整个站点的账号、历史和权限请使用[服务器备份](docs/BACKUP.md)。
 
 </details>
 

@@ -58,11 +58,11 @@ function subjectKey(subject) {
 
 /** Intern unchanged documents across base/latest/sent instead of storing three
  * complete large workspaces. This is a storage encoding, not a workspace DTO. */
-export function packDraftRecord(record) {
+export function packDraftRecord(record, serialize = JSON.stringify) {
   if (!record || !record.base || !record.latest || !Array.isArray(record.base.documents) || !Array.isArray(record.latest.documents)) return { format: 'plain', value: record };
   const payloads = [], positions = new Map();
   const intern = value => {
-    const text = JSON.stringify(value);
+    const text = serialize(value);
     if (typeof text !== 'string') throw invalidDraft();
     if (!positions.has(text)) { positions.set(text, payloads.length); payloads.push(text); }
     return positions.get(text);
@@ -199,8 +199,8 @@ export function createPersistentDraftStore({ indexedDB = globalThis.indexedDB, g
     if (row.version === 2 && Object.hasOwn(row, 'packed')) return unpackDraftRecord(row.packed);
     throw invalidDraft();
   }
-  async function publish(subject, state, record) {
-    await store.write({ id: state.id, version: 2, subject, packed: packDraftRecord(record), coordination: locking ? 'web-lock-v1' : 'isolated', updatedAt: now() });
+  async function publish(subject, state, record, packed = packDraftRecord(record)) {
+    await store.write({ id: state.id, version: 2, subject, packed, coordination: locking ? 'web-lock-v1' : 'isolated', updatedAt: now() });
     // A failed transaction, interrupted migration, or quota error leaves the
     // prior account pointer and its source draft untouched.
     getStorage().setItem(state.key, state.slot); state.published = true;
@@ -219,6 +219,13 @@ export function createPersistentDraftStore({ indexedDB = globalThis.indexedDB, g
   }
   function serial(operation) {
     const result = queue.then(operation); queue = result.catch(() => {}); lastTask = result; return result;
+  }
+  function writePacked(subject, packed) {
+    return serial(async () => {
+      const state = await stateFor(subject);
+      await publish(subject, state, null, packed);
+      legacy.remove(subject); await cleanup(subject, state); return true;
+    });
   }
   return {
     read(subject) {
@@ -239,11 +246,13 @@ export function createPersistentDraftStore({ indexedDB = globalThis.indexedDB, g
       });
     },
     write(subject, record) {
-      const captured = structuredClone(record);
-      return serial(async () => {
-        if (captured === undefined) throw invalidDraft();
-        const state = await stateFor(subject); await publish(subject, state, captured); legacy.remove(subject); await cleanup(subject, state); return true;
-      });
+      if (record === undefined) return Promise.reject(invalidDraft());
+      return writePacked(subject, packDraftRecord(structuredClone(record)));
+    },
+    writeSnapshot(subject, record, serialize) {
+      // Pack synchronously before crossing the async storage queue. The cloud
+      // adapter provides immutable snapshots and cached document strings.
+      return writePacked(subject, packDraftRecord(record, serialize));
     },
     remove(subject) {
       return serial(async () => { const state = await stateFor(subject); await publish(subject, state, null); legacy.remove(subject); await cleanup(subject, state); return true; });

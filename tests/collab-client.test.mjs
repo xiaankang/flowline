@@ -70,6 +70,42 @@ test('editing during an in-flight save is sent in a following batch, not acknowl
   assert.equal(materializeCollabDocument(service.ydoc).nodes[0].y, 60);
 });
 
+for (const transition of ['paused', 'read_only']) {
+  test(`flush rechecks ${transition} after an in-flight heartbeat and keeps the unsent edit`, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const service = server(t), gate = deferred();
+    let checks = 0;
+    const c = client(t, service, { pollMs: 500, getAccount: () => {
+      // Bound a regression that spins microtasks without yielding to a timer.
+      if (++checks > 100) throw new Error('flush did not return after losing write access');
+      return identity('alice');
+    } });
+    const { diagram } = await c.value.load('room-a');
+    service.intercept(() => gate.promise);
+    t.mock.timers.tick(500); await pause();
+    assert.equal(service.calls.length, 2);
+    assert.equal(service.calls.at(-1).body.update, undefined);
+    const next = copy(diagram); next.nodes[0].label = '等待提交';
+    c.value.commit(diagram, next);
+    const saving = c.value.flush();
+    if (transition === 'paused') c.value.pause();
+    else service.setRole('viewer');
+    gate.resolve();
+    await assert.rejects(saving, error => error.code === transition);
+    assert.equal(service.calls.length, 2);
+    assert.equal(c.value.hasPending(), true);
+    assert.equal(c.value.getDoc().nodes[0].label, '等待提交');
+    assert.equal(materializeCollabDocument(service.ydoc).nodes[0].label, '甲乙');
+    if (transition === 'paused') {
+      c.value.resume();
+      await c.value.flush();
+      assert.equal(service.calls.filter(call => call.body?.update).length, 1);
+      assert.equal(c.value.hasPending(), false);
+      assert.equal(materializeCollabDocument(service.ydoc).nodes[0].label, '等待提交');
+    }
+  });
+}
+
 test('network error retains pending changes and reconnect merges peer state', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
   const service = server(t), c = client(t, service), { diagram } = await c.value.load('room-a');

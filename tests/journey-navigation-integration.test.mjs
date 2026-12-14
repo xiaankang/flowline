@@ -214,7 +214,7 @@ function enableAccountRefresh(h) {
   Object.assign(c.enhancedUI, { finishEdit() {}, closeMenus() {} });
   c.aiUI.reset = () => { h.operations.push('reset-ai'); };
   c.collab.resume = () => {};
-  Object.assign(c.cloud, { reset() {}, getSnapshot: () => ({}), load: async () => ({ workspace: { documents: copy(c.documents), currentId: 'private-one', templates: [] } }) });
+  Object.assign(c.cloud, { reset() {}, getRevision: () => 0, load: async () => ({ workspace: { documents: copy(c.documents), currentId: 'private-one', templates: [] } }) });
   vm.runInContext(section('function replaceWorkspace(', 'function readLocalWorkspace('), c);
   vm.runInContext(section('async function refreshAccount(', "window.addEventListener('beforeunload'"), c);
   return { modal, keepAiPanel: () => modal.open && currentPanel === 'ai-panel', replacePanel() { currentPanel = 'account-panel'; } };

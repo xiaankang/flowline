@@ -45,8 +45,33 @@ export function reorderSelection(doc, ids, mode) {
   return before!==doc.nodes.map(node=>node.id).join('\n');
 }
 
-export function installEnhancements({canvas, getDoc, getRoom=()=>null, applyRoomMindChange, commit, toast, actions, copySelection, pasteSelection, getStructureState=()=>({}), icon}) {
-  let menu = null, editor = null;
+export function installEnhancements({canvas, getDoc, getRoom=()=>null, applyRoomMindChange, commit, toast, actions, copySelection, pasteSelection, getStructureState=()=>({}), icon, onEditingChange=()=>{}}) {
+  let menu = null, editor = null, field = null, editing = false;
+  function hasPendingText() {
+    return !!((editor && editor.input.value !== editor.original) ||
+      (field && field.input.isConnected && field.input.value !== field.original));
+  }
+  function updateEditing() {
+    const next = hasPendingText();
+    if (editing !== next) { editing = next; onEditingChange(next); }
+  }
+  // Property fields commit on change. Keep uncommitted text local to this editor,
+  // including IME input, until the user accepts it or cancels with Escape.
+  document.addEventListener('focusin', ({target}) => {
+    if (!target.matches?.('#document-name, #inspector-content textarea, #inspector-content input:is([type=text],[type=number],:not([type]))')) return;
+    field = { input: target, original: target.value };
+    updateEditing();
+  });
+  document.addEventListener('input', ({target}) => { if (target === field?.input) updateEditing(); });
+  document.addEventListener('blur', ({target}) => {
+    if (target === field?.input) { field = null; updateEditing(); }
+  }, true);
+  document.addEventListener('keydown', event => {
+    if (!field || event.target !== field.input || event.isComposing || event.key !== 'Escape') return;
+    event.preventDefault();
+    event.target.value = field.original;
+    event.target.blur();
+  }, true);
   let preferences = {hoverConnect:true, smartGuides:true, grid:true};
   try { const saved = JSON.parse(localStorage.getItem(PREF_KEY)); for (const key of Object.keys(preferences)) if(typeof saved?.[key] === 'boolean') preferences[key] = saved[key]; } catch { /* Defaults are safe when settings are unavailable. */ }
   canvas.setPreferences(preferences);
@@ -192,7 +217,7 @@ export function installEnhancements({canvas, getDoc, getRoom=()=>null, applyRoom
     element.querySelector('[aria-label="保存文字"]').onclick=()=>finishEdit(true);
     element.querySelector('[aria-label="取消编辑"]').onclick=()=>finishEdit(false);
     input.addEventListener('keydown',event=>{event.stopPropagation();if(event.isComposing)return;if(event.key==='Escape'){event.preventDefault();finishEdit(false);}else if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();finishEdit(true);}else if(event.key==='Tab'&&!event.shiftKey&&!event.ctrlKey&&!event.metaKey&&!event.altKey&&doc.kind==='mind'&&type==='node'&&!canvas.readOnly&&getDoc().id===doc.id){event.preventDefault();finishEdit(true);actions.child?.();}});
-    input.addEventListener('input',positionEditor);
+    input.addEventListener('input',()=>{positionEditor();updateEditing();});
     input.addEventListener('blur',()=>{if(editor?.input===input)finishEdit(true,false);});
     input.focus({preventScroll:true});input.select();
   }
@@ -229,6 +254,7 @@ export function installEnhancements({canvas, getDoc, getRoom=()=>null, applyRoom
       const field=current.type==='node'&&selection.nodes.length===1&&selection.nodes[0]===current.id?document.querySelector('#node-label'):current.type==='edge'&&selection.edges.length===1&&selection.edges[0]===current.id?document.querySelector('[data-edge-prop=label]'):null;
       if(field){const latest=getDoc(),updated=(current.type==='node'?latest.nodes:latest.edges).find(item=>item.id===current.id);if(updated)field.value=updated.label;}
     }
+    updateEditing();
     if(focus)canvas.svg.focus({preventScroll:true});
   }
   function suspend() {finishEdit(true,false);closeMenus();canvas.suspendInteractions();}
@@ -246,5 +272,5 @@ export function installEnhancements({canvas, getDoc, getRoom=()=>null, applyRoom
   actions['layer-front']=()=>zOrder('front');actions['layer-back']=()=>zOrder('back');actions['layer-forward']=()=>zOrder('forward');actions['layer-backward']=()=>zOrder('backward');
   actions['continue-right']=()=>continueDrawing('right');
   document.querySelector('#canvas-hint span').textContent='悬停圆点连接邻近图形 · 双击直接改字';
-  return {getDraft(){const draft=JSON.parse(JSON.stringify(getDoc()));if(editor&&editor.docId===draft.id){const item=(editor.type==='node'?draft.nodes:draft.edges).find(item=>item.id===editor.id);if(item)item.label=editor.input.value;}return draft;},edit,finishEdit,positionEditor,contextMenu,quickAdd,continueDrawing,suspend,arrange,updatePainter,closeMenus};
+  return {hasPendingText,getDraft(){const draft=JSON.parse(JSON.stringify(getDoc()));if(editor&&editor.docId===draft.id){const item=(editor.type==='node'?draft.nodes:draft.edges).find(item=>item.id===editor.id);if(item)item.label=editor.input.value;}return draft;},edit,finishEdit,positionEditor,contextMenu,quickAdd,continueDrawing,suspend,arrange,updatePainter,closeMenus};
 }

@@ -32,6 +32,7 @@ let instanceCount = 0;
 export function installDashboardUI({ root, getState, onOpen, onCreate, onRename, onCopy, onDelete, onMove, onCreateCollection, onRenameCollection, onDeleteCollection, onRefresh, onTrash, onAccount, onError, preview }) {
   if (!root || typeof getState !== 'function') throw new TypeError('作品工作台需要 root 和 getState');
   const dom = root.ownerDocument || document, prefix = `dashboard-${++instanceCount}`;
+  const personal = dom.documentElement?.hasAttribute('data-flowline-personal');
   const shell = dom.createElement('div'), dialog = dom.createElement('dialog');
   shell.className = 'dashboard-shell'; dialog.className = 'dashboard-dialog';
   dialog.setAttribute('aria-labelledby', `${prefix}-dialog-title`);
@@ -112,6 +113,7 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
     if (error) return '<div class="dash-empty"><h3>作品列表暂时无法显示</h3><p>请重新加载，再继续整理作品。</p></div>';
     if (view === 'collab' && value.mode === 'local') { const account = accountPresentation(value); return `<div class="dash-empty">${icon('people')}<h3>${escapeHtml(account.title)}</h3><p>${escapeHtml(account.description)}</p>${actionButton('account', account.action, null, 'dash-primary')}</div>`; }
     if (query || type !== 'all') return `<div class="dash-empty">${icon('search')}<h3>没有找到匹配的作品</h3><p>试试其他关键词，或清除筛选。</p>${actionButton('clear-filters', '清除筛选', null, 'dash-secondary')}</div>`;
+    if (personal && view === 'collab') return `<div class="dash-empty">${icon('people')}<h3>在团队窗口一起创作</h3><p>登录团队账号查看共享作品。连接时不会上传本机作品。</p>${actionButton('connect-team', '连接团队服务器', null, 'dash-primary')}</div>`;
     const isCollection = view.startsWith('collection:');
     return `<div class="dash-empty">${icon(isCollection ? 'collection' : 'works')}<h3>${isCollection ? '作品集还是空的' : view === 'collab' ? '暂时没有协作作品' : '从第一张图开始'}</h3><p>${isCollection ? '在作品的“更多操作”中，选择移动到这个作品集。' : view === 'collab' ? '朋友将你添加为协作成员后，作品就会出现在这里。' : '画一个流程，或把脑海中的想法展开。'}</p>${isCollection ? actionButton('show-mine', '查看我的作品', null, 'dash-secondary') : view === 'collab' ? '' : `<button type="button" class="dash-primary" data-dash-create="flow">${icon('plus')}新建流程图</button>`}</div>`;
   }
@@ -257,6 +259,9 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
     if (action === 'copy' && item?.kind === 'private') perform(onCopy, [reference(item)], { refresh: true, success: '副本已创建。' });
     if (action === 'refresh') perform(onRefresh, [], { loading: true });
     if (action === 'account') perform(onAccount);
+    if (personal && action === 'connect-team') perform(async () => {
+      if (!await window.flowlineDesktop?.openTeamWindow?.()) throw new Error('请从「文件 → 连接团队服务器」打开连接窗口。');
+    });
     if (action === 'trash-private' || action === 'trash-collab') perform(onTrash, [action === 'trash-private' ? 'private' : 'collab']);
     if (action === 'show-mine') show('private');
     if (action === 'clear-filters') { query = ''; type = 'all'; limit = 48; render(); }

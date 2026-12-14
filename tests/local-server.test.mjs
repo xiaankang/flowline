@@ -175,6 +175,40 @@ test('real sessions preserve account isolation, save CAS, collaborative access a
   await s.call('/api/ai/status', bob, undefined, { status: 403 });
 });
 
+test('JS and CSS revalidate privately, including HEAD, without caching HTML, APIs or errors', async t => {
+  const s = await fixture(t);
+  for (const path of ['/auth.js', '/styles.css']) {
+    const first = await s.call(path);
+    const tag = first.headers.get('etag');
+    assert.match(tag, /^"[^"]+"$/);
+    assert.equal(first.headers.get('cache-control'), 'private, no-cache');
+    assert.ok(first.data.length > 0);
+    const head = await s.call(path, null, undefined, { method: 'HEAD' });
+    assert.equal(head.data, '');
+    assert.equal(head.headers.get('etag'), tag);
+    for (const [method, validator] of [['GET', tag], ['GET', `"old", W/${tag}`], ['HEAD', tag], ['GET', '*']]) {
+      const result = await s.call(path, null, undefined, { method, headers: { 'If-None-Match': validator }, status: 304 });
+      assert.equal(result.data, '');
+      for (const header of ['etag', 'cache-control', 'content-type', 'content-security-policy', 'x-content-type-options']) {
+        assert.ok(result.headers.get(header));
+        assert.equal(result.headers.get(header), first.headers.get(header));
+      }
+      assert.notEqual(result.headers.get('x-request-id'), first.headers.get('x-request-id'));
+    }
+    const changed = await s.call(path, null, undefined, { headers: { 'If-None-Match': '"old"' } });
+    assert.equal(changed.data, first.data);
+    assert.equal(changed.headers.get('etag'), tag);
+  }
+  for (const [path, status, method = 'GET'] of [
+    ['/auth', 200], ['/auth-night.svg', 200], ['/', 302], ['/api/account', 200],
+    ['/missing.js', 404], ['/auth.js', 405, 'POST'], ['/api/missing.css', 404],
+  ]) {
+    const result = await s.call(path, null, undefined, { method, headers: { 'If-None-Match': '*' }, status });
+    assert.equal(result.headers.get('cache-control'), 'no-store');
+    assert.equal(result.headers.has('etag'), false);
+  }
+});
+
 test('workspace entry requires a session and retains private or collaboration destinations across login', async t => {
   const s = await fixture(t);
   for (const route of ['/', '/?doc=private-test', '/?collab=shared-test', '/index.html?doc=private-test', '/INDEX.html?collab=shared-test']) {

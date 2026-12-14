@@ -45,6 +45,14 @@ let cloudLocalError=null;
 let account = null, workspaceMode = 'local', cloudTemplates = [], accountUI, workspaceLocked = true, identityTask = null, identityOptions = null;
 const cloud = createCloudWorkspace({
   draftStore:createPersistentDraftStore(),
+  onRemoteDocuments(editedId, updates) {
+    if(workspaceMode!=='cloud'||workspaceLocked||activeRoom||cloudLocalError||doc.id!==editedId||homeVisible)return false;
+    const byId=new Map(updates.map(item=>[item.id,item]));
+    if(updates.some(item=>!documents.some(old=>old.id===item.id)))return false;
+    documents=documents.map(item=>byId.get(item.id)||item);
+    for(const id of byId.keys())histories.delete(id);
+    return true;
+  },
   onStatus(state, message, detail) {
     if(workspaceMode!=='cloud'||activeRoom)return;
     renderCloudSaveStatus(state,message,detail);accountUI?.update();
@@ -88,10 +96,15 @@ function toast(message) {
     toastTimer=setTimeout(()=>$('#toast').classList.remove('visible'),5000);
   }
 }
-function persist() {
+function persist() {return persistDocument(null);}
+function persistDocument(changed) {
   if(activeRoom)return commitRoom();
   if(workspaceMode==='cloud'){
-    try {cloudLocalError=null;cloud.enqueue(workspaceSnapshot());renderCloudSaveStatus();return true;}
+    try {
+      if(changed&&cloud.enqueueDocument&&!cloudLocalError)cloud.enqueueDocument(changed);
+      else cloud.enqueue(workspaceSnapshot());
+      cloudLocalError=null;renderCloudSaveStatus();return true;
+    }
     catch(error){cloudLocalError=error;renderCloudSaveStatus();toast(error.message||'保存失败，请下载备份');accountUI?.update();return false;}
   }
   if(storageBlocked){$('#save-status').textContent='保存不可用，请导出备份';$('#save-status').classList.add('save-error');return false;}
@@ -103,16 +116,31 @@ function commit({inspector=true}={}) {
   if(activeRoom){const saved=commitRoom();if(inspector&&!document.activeElement?.closest?.('#inspector-content'))renderInspector();return saved;}
   const h=history(); if(JSON.stringify(doc)===h.snapshot)return;
   h.undo.push(h.snapshot); if(h.undo.length>80)h.undo.shift();h.redo=[];
-  doc.updatedAt=new Date().toISOString();h.snapshot=JSON.stringify(doc);persist();updateChrome();if(inspector)renderInspector();
+  doc.updatedAt=new Date().toISOString();h.snapshot=JSON.stringify(doc);persistDocument(doc);updateChrome();if(inspector)renderInspector();
 }
 function saveWorkspace() {if(typeof outlineUI!=='undefined'&&outlineUI?.hasPending()){const subject=account?.subject,documentId=doc.id;return outlineUI.flush().then(ok=>ok&&subject===account?.subject&&documentId===doc.id?saveWorkspace():false).catch(error=>{toast(error.message);return false;});}
   // Roll back pointer previews before an editor can commit a history snapshot.
   canvas.cancelAction();enhancedUI?.suspend();
   const field=document.activeElement;
   if(field?.matches('#document-name, #inspector-content input, #inspector-content textarea, #inspector-content select'))field.blur();
-  commit();if(activeRoom){if(roomRecovery){toast('有未提交草稿，请先导出或保存私人副本');return false;}collab.flush().then(()=>toast('协作内容已同步')).catch(error=>toast(error.message));return !roomRecovery;}const saved=persist();if(saved){if(workspaceMode==='cloud')cloud.retry().then(()=>toast('已保存到私有云空间')).catch(error=>toast(error.message));else toast('已保存到此浏览器');}return saved;
+  commit();
+  if(activeRoom){
+    if(roomRecovery){toast('有未提交草稿，请先导出或保存私人副本');return false;}
+    collab.flush().then(()=>toast('协作内容已同步')).catch(error=>toast(error.message));
+    return !roomRecovery;
+  }
+  if(workspaceMode==='cloud'){
+    // commit already queued content edits. Merely visiting a different document
+    // and pressing Save must not advance a shared workspace revision.
+    if(cloudLocalError&&!persist())return false;
+    cloud.retry().then(()=>toast('已保存到私有云空间')).catch(error=>toast(error.message));
+    return true;
+  }
+  const saved=persist();
+  if(saved)toast('已保存到此浏览器');
+  return saved;
 }
-async function restore(direction) {enhancedUI?.suspend();canvas.cancelAction();if(activeRoom){if(!canEdit())return;try{await collab[direction]();updateChrome();}catch(error){toast(error.message);}return;}const h=history(), stack=h[direction];if(!stack.length)return;(direction==='undo'?h.redo:h.undo).push(h.snapshot);doc=JSON.parse(stack.pop());documents[documents.findIndex(d=>d.id===doc.id)]=doc;h.snapshot=JSON.stringify(doc);canvas.setDocument(doc);persist();updateChrome();}
+async function restore(direction) {enhancedUI?.suspend();canvas.cancelAction();if(activeRoom){if(!canEdit())return;try{await collab[direction]();updateChrome();}catch(error){toast(error.message);}return;}const h=history(), stack=h[direction];if(!stack.length)return;(direction==='undo'?h.redo:h.undo).push(h.snapshot);doc=JSON.parse(stack.pop());documents[documents.findIndex(d=>d.id===doc.id)]=doc;h.snapshot=JSON.stringify(doc);canvas.setDocument(doc);persistDocument(doc);updateChrome();}
 const canvas = new DiagramCanvas($('#canvas'),{onChange:()=>commit(),onSelection:()=>{if(!receivingRoom)renderInspector();updateChrome();collab?.setPresence({selection:[...canvas.selectedNodes,...canvas.selectedEdges]});},onEdit:openEdit,onQuickAdd:event=>enhancedUI?.quickAdd(event),onContextMenu:event=>enhancedUI?.contextMenu(event),onFormatPainted:()=>enhancedUI?.updatePainter(),onViewport:v=>{$('#zoom-value').textContent=Math.round(v.zoom*100)+'%';enhancedUI?.positionEditor();},onStatus:toast,onToolChange:renderToolState});
 history();canvas.setDocument(doc,{fit:true});updateChrome();
 function updateChrome() {
@@ -123,7 +151,7 @@ function updateChrome() {
   $('[data-action="delete"]').disabled=!count;$('[data-action="duplicate"]').disabled=!s.nodes.length;
   document.title=homeVisible?'作品工作台 · Flowline 流线':`${doc.name} · Flowline 流线`;const saveEntry=$('[data-action="save-status"]');if(saveEntry)saveEntry.hidden=workspaceMode!=='cloud'||!!activeRoom;applyRoomReadOnly();collabUI?.update();if(typeof advancedUI!=='undefined')advancedUI?.update();updateRecoveryEntry();navigationUI?.update();outlineUI?.update();
 }
-function switchDoc(id, fit=true) {if(typeof outlineUI!=='undefined'&&outlineUI?.hasPending()){const subject=account?.subject,documentId=doc.id;return outlineUI.flush().then(ok=>ok&&subject===account?.subject&&documentId===doc.id?switchDoc(id,fit):false).catch(error=>{toast(error.message);return false;});}if(activeRoom)return leaveRoom().then(()=>switchDoc(id,fit)).catch(error=>toast(error.message));enhancedUI?.suspend();commit();const target=documents.find(d=>d.id===id);if(!target)return false;doc=target;enterEditor();history();canvas.setDocument(doc,{fit});canvas.setSelection();setLibrary(doc.kind);persist();updateChrome();closeModal();}
+function switchDoc(id, fit=true) {if(typeof outlineUI!=='undefined'&&outlineUI?.hasPending()){const subject=account?.subject,documentId=doc.id;return outlineUI.flush().then(ok=>ok&&subject===account?.subject&&documentId===doc.id?switchDoc(id,fit):false).catch(error=>{toast(error.message);return false;});}if(activeRoom)return leaveRoom().then(()=>switchDoc(id,fit)).catch(error=>toast(error.message));enhancedUI?.suspend();commit();const target=documents.find(d=>d.id===id);if(!target)return false;doc=target;enterEditor();history();canvas.setDocument(doc,{fit});canvas.setSelection();setLibrary(doc.kind);if(workspaceMode==='local')persist();updateChrome();closeModal();}
 function addDocument(template) {if(typeof outlineUI!=='undefined'&&outlineUI?.hasPending()){const subject=account?.subject,documentId=doc.id;return outlineUI.flush().then(ok=>ok&&subject===account?.subject&&documentId===doc.id?addDocument(template):false).catch(error=>{toast(error.message);return false;});}
   if(activeRoom)return leaveRoom().then(()=>addDocument(template)).catch(error=>{toast(error.message);return false;});
   if(documents.length>=200){toast('最多保存 200 份文件，请导出备份后删除不需要的文件。');return false;}
@@ -514,8 +542,38 @@ document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)r
 document.addEventListener('dragstart',e=>{const shape=e.target.closest('[data-shape]');if(!shape)return;e.dataTransfer.setData('application/x-flowline-shape',shape.dataset.shape);e.dataTransfer.effectAllowed='copy';setShapeDragImage(e,shape);});
 $('#inspector-content').addEventListener('change',e=>{if(e.target.dataset.prop)updateProperty(e.target.dataset.prop,e.target.value);else if(e.target.dataset.edgeProp)updateEdgeProperty(e.target.dataset.edgeProp,e.target.value);});
 $('#document-name').addEventListener('change',e=>{if(!canEdit())return;doc.name=e.target.value.trim()||'未命名文件';commit();});
-$('#document-name').addEventListener('keydown',e=>{if(e.key==='Enter')e.target.blur();});
-$('#import-file').addEventListener('change',async e=>{const file=e.target.files[0];e.target.value='';if(!file)return;try{if(activeRoom)await leaveRoom();if(file.size>40*1048576)throw new Error('导入文件超过 40 MiB，请拆分后导入');if(documents.length>=200)throw new Error('最多保存 200 份文件');if(/\.(drawio|xml|md|txt|png)$/i.test(file.name)){await advancedUI.importFile(file);return;}const parsed=JSON.parse(await file.text());if(Array.isArray(parsed?.documents)){importWorkspaceBackup(parsed);return;}const imported=validateDiagram(parsed);imported.id=uid();imported.updatedAt=new Date().toISOString();documents.push(imported);switchDoc(imported.id);toast('导入成功，原有文件仍然保留');}catch(error){toast(error instanceof SyntaxError?'文件不是有效 JSON，请导入 Flowline 导出的文件':error.message);}});
+$('#document-name').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.isComposing)e.target.blur();});
+$('#import-file').addEventListener('change',async e=>{
+  const file=e.target.files[0];e.target.value='';if(!file)return;
+  const scope=dashboardScope();
+  try{
+    const external=/\.(drawio|xml|md|txt|png)$/i.test(file.name);
+    const large=file.size>40*1048576;
+    if(large&&(external||!await isIndentedBackup(file)))throw new Error('导入文件超过 40 MiB，请拆分后导入');
+    if(documents.length>=200)throw new Error('最多保存 200 份文件');
+    const parsed=external?null:JSON.parse(await file.text());
+    const backup=Array.isArray(parsed?.documents);
+    if(large&&!backup)throw new Error('仅旧版空间备份可以超过 40 MiB');
+    assertDashboardScope(scope);
+    if(activeRoom)await leaveRoom();
+    assertDashboardScope(scope);
+    if(external){await advancedUI.importFile(file);return;}
+    if(outlineUI?.hasPending()&&!await outlineUI.flush())throw new Error('请先处理未保存的大纲修改');
+    assertDashboardScope(scope);
+    if(activeRoom)throw new Error('请先返回私人工作区再导入');
+    flushEditors();
+    if(backup){importWorkspaceBackup(parsed);return;}
+    await importExternalDocuments([parsed],{preserveElementIds:true});
+    toast('导入成功，原有文件仍然保留');
+  }catch(error){toast(error instanceof SyntaxError?'文件不是有效 JSON，请导入 Flowline 导出的文件':error.message);}
+});
+async function isIndentedBackup(file){
+  // Old v1 exports indent every nested property, including connector waypoints.
+  // Bound the file before reading it. validateWorkspace still enforces 32 MiB compact.
+  if(file.size>192*1048576)return false;
+  const header=await file.slice(0,2048).text();
+  return /^\{\r?\n  "version": 1,/.test(header)&&header.includes('\n  "documents": [');
+}
 $('#modal').addEventListener('click',e=>{if(e.target===$('#modal')){const r=$('#modal').getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeModal();}});
 // Capture also reaches the inline editor, whose key handlers stop bubbling.
 document.addEventListener('keydown',e=>{
@@ -765,10 +823,11 @@ function renderCloudSaveStatus(state, message, detail=cloud.getSaveState()) {
   const pending=cloud.hasPending()||!!cloudLocalError;
   if(cloudLocalError){state='error';message=cloudLocalError.message;}
   if(state==='saved'&&pending)state='pending';
-  const label=detail.conflict?'保存冲突':state==='error'?'保存失败':state==='saving'?'保存中…':pending?'待保存':state==='saved'?'已保存':'正在确认…';
+  const editing=typeof enhancedUI!=='undefined'&&enhancedUI?.hasPendingText?.();
+  const label=detail.conflict?'保存冲突':state==='error'?'保存失败':editing?'编辑中，尚未保存':state==='saving'?'保存中…':pending?'待保存':state==='saved'?'已保存':'正在确认…';
   $('#save-status').textContent=label;
   $('#save-status').classList.toggle('save-error',state==='error'||detail.conflict||!!detail.backupError);
-  $('#save-status').title=pending||state!=='saved'?(message||'正在确认保存状态，可查看保存详情'):
+  $('#save-status').title=editing&&state!=='error'?'完成编辑后自动保存':pending||state!=='saved'?(message||'正在确认保存状态，可查看保存详情'):
     '已保存到私有云空间'+(detail.lastSavedAt?' · '+new Date(detail.lastSavedAt).toLocaleString('zh-CN',{hour12:false}):'');
   if($('#save-panel'))renderSavePanel();
 }
@@ -782,7 +841,7 @@ function showSaveStatus() {
 function exportCloudDraft() {
   const snapshot=(cloudLocalError?workspaceSnapshot():cloud.getRecovery())||workspaceSnapshot();
   if(!snapshot)throw new Error('没有可导出的草稿');
-  download(new Blob([JSON.stringify(snapshot,null,2)],{type:'application/json'}),'json',cloud.hasPending()||cloudLocalError?'Flowline-未同步空间备份':'Flowline-空间备份');
+  download(new Blob([JSON.stringify(snapshot)],{type:'application/json'}),'json',cloud.hasPending()||cloudLocalError?'Flowline-未同步空间备份':'Flowline-空间备份');
 }
 function renderSavePanel() {
   const panel=$('#save-panel');if(!panel||workspaceMode!=='cloud'||activeRoom||!$('#modal').open)return;
@@ -908,7 +967,7 @@ function exportWorkspace() {
   }
   // Export current memory even when persistence failed; never substitute stale disk data.
   const snapshot={...workspaceSnapshot(),templates};
-  download(new Blob([JSON.stringify(snapshot,null,2)],{type:'application/json'}),'json',`Flowline-${workspaceMode==='cloud'?'云端':'本地'}空间备份`);
+  download(new Blob([JSON.stringify(snapshot)],{type:'application/json'}),'json',`Flowline-${workspaceMode==='cloud'?'云端':'本地'}空间备份`);
   toast(notice);return true;
 }
 function importLocalWorkspace() {
@@ -931,7 +990,10 @@ function importLocalWorkspace() {
   };return false;
 }
 function importWorkspaceBackup(value) {
-  const source=validateWorkspace(value), copies=source.documents.map(d=>instantiateTemplate(d));
+  // Validation already detached every graph. Element IDs are document-scoped,
+  // and expanding compact IDs to UUIDs can push a valid backup over 2 MiB.
+  const source=validateWorkspace(value), updatedAt=new Date().toISOString();
+  const copies=source.documents.map(d=>({...d,id:uid(),updatedAt}));
   const existingTemplates=workspaceMode==='cloud'?cloudTemplates:createTemplateStore(localStorage).list();
   const nextTemplates=[...existingTemplates,...source.templates.map(t=>({...t,id:uid()}))];
   const candidate=validateWorkspace({...workspaceSnapshot(),documents:[...documents,...copies],templates:nextTemplates});
@@ -942,8 +1004,25 @@ function importWorkspaceBackup(value) {
     const button=$('#confirm-backup-import');button.disabled=true;
     try {
       if(mode!==workspaceMode||subject!==account?.subject||JSON.stringify(workspaceSnapshot())!==sourceSnapshot)throw new Error('空间已变化，请重新导入');
-      if(mode==='cloud'){cloud.enqueue(candidate);documents=[...documents,...copies];cloudTemplates=nextTemplates;await cloud.flush();}
-      else {
+      if(mode==='cloud'){
+        if(workspaceLocked||activeRoom)throw new Error('请先返回私人工作区再导入');
+        const error=cloud.getError();if(error)throw new Error(error.message);
+        const previous=documents, staged=[...documents,...copies], clean=!cloudLocalError&&!cloud.hasPending();
+        cloud.enqueue(candidate);documents=staged;cloudTemplates=nextTemplates;
+        const stagedSnapshot=clean&&JSON.stringify(workspaceSnapshot());
+        try{await cloud.flush();}
+        catch(error){
+          // Only roll back this import on a confirmed non-write. The queue also
+          // checks its revision and sequence, but unsaved input may still be in the UI.
+          if(clean&&mode===workspaceMode&&subject===account?.subject&&!workspaceLocked&&!activeRoom&&
+            documents===staged&&cloudTemplates===nextTemplates&&cloud.getError()?.discardable&&
+            !cloudLocalError&&!enhancedUI?.hasPendingText?.()&&!outlineUI?.hasPending()&&
+            JSON.stringify(workspaceSnapshot())===stagedSnapshot){
+            cloud.discardRejected();documents=previous;cloudTemplates=existingTemplates;
+          }
+          throw error;
+        }
+      } else {
         // Two legacy keys cannot commit atomically. Roll back both if either fails.
         const oldDocs=localStorage.getItem(KEY),oldTemplates=localStorage.getItem(TEMPLATE_KEY);
         if(storageBlocked||oldDocs!==originalLocal.workspace||oldTemplates!==originalLocal.templates)throw new Error('其他窗口已更新本地空间，请先备份当前内容并刷新后重新导入');
@@ -971,6 +1050,9 @@ async function refreshAccount(options={}) {
   identityOptions=options;
   identityTask=(async()=>{
     const old=account, wasCloud=workspaceMode==='cloud';
+    // Locking makes focused controls inert. Commit their change events while
+    // the editor still accepts input, before rechecking account ownership.
+    if(!workspaceLocked&&enhancedUI?.hasPendingText?.())flushEditors();
     setWorkspaceLock(true);
     try {
       const next=await fetchAccount();
@@ -993,7 +1075,7 @@ async function refreshAccount(options={}) {
         showExpiredAccountRecovery(signInDestination(next.signInUrl||'/auth',location.pathname+location.search+location.hash)||'/auth',expiredAccountRecovery);return account;
       }
       const differentAccount=old?.subject!==next.subject;
-      const changed=differentAccount||old?.allowed!==next.allowed||!wasCloud||!cloud.getSnapshot();
+      const changed=differentAccount||old?.allowed!==next.allowed||!wasCloud||cloud.getRevision()===null;
       if(changed){
         // A new login must never inherit in-memory documents, templates or AI drafts.
         // Keep an explicitly refreshed pending user's input until cloud loading
@@ -1061,7 +1143,7 @@ function showExpiredAccountRecovery(destination,recovery) {
   backup.onclick=()=>{
     if(!current())return;
     try{
-      if(recovery.workspace)download(new Blob([JSON.stringify(recovery.workspace,null,2)],{type:'application/json'}),'json','Flowline-未同步作品备份');
+      if(recovery.workspace)download(new Blob([JSON.stringify(recovery.workspace)],{type:'application/json'}),'json','Flowline-未同步作品备份');
       if(recovery.diagram)download(new Blob([serializeDiagram(recovery.diagram)],{type:'application/json'}),'json',recovery.diagram.name+' · 未同步协作草稿');
       if(recovery.aiText)download(new Blob([recovery.aiText],{type:'text/plain;charset=utf-8'}),'txt','Flowline-AI输入备份');
       recovery.downloaded=true;login.disabled=false;backup.textContent='再次下载备份';
@@ -1070,11 +1152,11 @@ function showExpiredAccountRecovery(destination,recovery) {
   login.onclick=()=>{if(!current()||!recovery.downloaded)return;expiredAccountRecovery=null;window.location.replace(recovery.destination);};
   $('#workspace-lock').append(backup,login);
 }
-window.addEventListener('beforeunload',event=>{if((typeof outlineUI!=='undefined'&&outlineUI?.hasPending())||collab?.hasPending()||roomRecovery||lostRoomRecovery||(expiredAccountRecovery&&!expiredAccountRecovery.downloaded)||(workspaceMode==='cloud'&&(cloud.hasPending()||!!cloudLocalError))){event.preventDefault();event.returnValue='';}});
+window.addEventListener('beforeunload',event=>{if((typeof enhancedUI!=='undefined'&&enhancedUI?.hasPendingText?.())||(typeof outlineUI!=='undefined'&&outlineUI?.hasPending())||collab?.hasPending()||roomRecovery||lostRoomRecovery||(expiredAccountRecovery&&!expiredAccountRecovery.downloaded)||(workspaceMode==='cloud'&&(cloud.hasPending()||!!cloudLocalError))){event.preventDefault();event.returnValue='';}});
 window.addEventListener('online',()=>{if(workspaceMode==='cloud'&&!workspaceLocked&&cloud.hasPending())cloud.retry().catch(()=>{});});
 window.addEventListener('focus',()=>{if(account)refreshAccount().catch(()=>{});});
 document.addEventListener('visibilitychange',()=>{
-  if((workspaceMode==='cloud'||activeRoom)&&document.hidden){canvas.cancelAction();enhancedUI?.suspend();collab?.pause();setWorkspaceLock(true,'返回后将确认账号…');}
+  if((workspaceMode==='cloud'||activeRoom)&&document.hidden){flushEditors();collab?.pause();setWorkspaceLock(true,'返回后将确认账号…');}
   else if(!document.hidden&&account)refreshAccount().catch(()=>{});
 });
 
@@ -1174,7 +1256,7 @@ function installCollaboration() {
       if(!activeRoom)return;if(reason==='snapshot-applied'||reason==='snapshot-conflict')roomRecovery=null;doc=next;roomBaseline=clone(next);activeRoom.name=next.name;if(reason==='history-conflict')toast('本次撤销已取消，其他成员的修改已保留；撤销历史已重置');
       receivingRoom=true;try{canvas.setDocument(doc);updateChrome();if(!document.activeElement?.closest?.('#inspector-content'))renderInspector();}finally{receivingRoom=false;}
     },
-    onStatus(state,message,error){if(!activeRoom)return;activeRoom.syncState=state;activeRoom.error=error||null;$('#save-status').textContent=message;$('#save-status').classList.toggle('save-error',['error','reconnecting'].includes(state));updateChrome();},
+    onStatus(state,message,error){if(!activeRoom)return;activeRoom.syncState=state;activeRoom.error=error||null;activeRoom.syncMessage=message;renderEditingStatus();$('#save-status').classList.toggle('save-error',['error','reconnecting'].includes(state));updateChrome();},
     onPresence(peers){if(activeRoom){activeRoom.peers=peers;collabUI?.update();}},
     onRole(role,room){if(!activeRoom)return;if(role==='viewer'&&activeRoom.role!=='viewer'){const draft=captureRoomDraft();if(JSON.stringify(draft)!==JSON.stringify(roomBaseline))roomRecovery=draft;enhancedUI?.finishEdit(false,false);}Object.assign(activeRoom,room);applyRoomReadOnly();collabUI?.update();},
     onAccessLost(error,recovery){
@@ -1193,18 +1275,48 @@ function installCollaboration() {
   document.addEventListener('focusout',()=>queueMicrotask(()=>{try{collab.drainRemote();}catch(error){toast(error.message);}}));
 }
 
-async function importExternalDocuments(values){
+async function importExternalDocuments(values,{preserveElementIds=false}={}){
   if(activeRoom||workspaceLocked)throw new Error('请先返回私人工作区再导入');
-  const copies=values.map(value=>instantiateTemplate(validateDiagram(value))),candidate=validateWorkspace({...workspaceSnapshot(),documents:[...documents,...copies],currentId:copies[0].id});
-  const old=documents,previous=doc;
-  if(workspaceMode==='cloud')cloud.enqueue(candidate);
-  documents=candidate.documents;doc=documents.find(d=>d.id===copies[0].id);
+  const copies=values.map(value=>{
+    const diagram=validateDiagram(value);
+    return preserveElementIds?{...diagram,id:uid(),updatedAt:new Date().toISOString()}:instantiateTemplate(diagram);
+  });
+  const old=documents,previous=doc,scope=dashboardScope();
+  const clean=workspaceMode==='cloud'&&!cloudLocalError&&!cloud.hasPending();
+  const candidate={...workspaceSnapshot(),documents:[...documents,...copies],currentId:copies[0].id};
+  // enqueue validates the entire candidate synchronously, before switching files.
+  if(workspaceMode==='cloud'){
+    const error=cloud.getError();if(error)throw new Error(error.message);
+    cloud.enqueue(candidate);cloudLocalError=null;
+  }else validateWorkspace(candidate);
+  documents=candidate.documents;doc=copies[0];
   if(workspaceMode==='local'&&!persist()){documents=old;doc=previous;throw new Error('导入未能保存，请先导出备份并检查存储容量');}
-  enterEditor();history();canvas.setDocument(doc,{fit:true});setLibrary(doc.kind);updateChrome();renderInspector();
-  if(workspaceMode==='cloud')await cloud.flush();return true;
+  const showCurrent=()=>{enterEditor();history();canvas.setDocument(doc,{fit:true});canvas.setSelection();setLibrary(doc.kind);updateChrome();renderInspector();};
+  showCurrent();
+  if(workspaceMode==='cloud'){
+    try{await cloud.flush();}
+    catch(error){
+      // Only a definitive rejection can roll back an otherwise clean import.
+      // On uncertain delivery, or if the user edited again, preserve the draft.
+      if(clean&&scope===dashboardScope()&&!workspaceLocked&&!homeVisible&&!activeRoom&&
+        documents===candidate.documents&&doc===copies[0]&&cloud.getError()?.discardable&&
+        !cloudLocalError&&!enhancedUI?.hasPendingText?.()&&!outlineUI?.hasPending()&&JSON.stringify(doc)===history().snapshot){
+        cloud.discardRejected();histories.delete(doc.id);documents=old;doc=previous;showCurrent();
+      }
+      throw error;
+    }
+    assertDashboardScope(scope);
+  }
+  return true;
 }
 
-enhancedUI=installEnhancements({canvas,getDoc:()=>doc,getRoom:()=>activeRoom,applyRoomMindChange,commit,toast,actions,copySelection,pasteSelection,getStructureState:()=>advancedUI?.structureState()||{},icon});
+function renderEditingStatus(){
+  if(!activeRoom)return renderCloudSaveStatus();
+  const pending=enhancedUI?.hasPendingText?.()&&!['error','reconnecting'].includes(activeRoom.syncState);
+  const label=pending?'编辑中，尚未同步':activeRoom.syncMessage||'正在确认同步状态';
+  $('#save-status').textContent=label;$('#save-status').title=label;
+}
+enhancedUI=installEnhancements({canvas,onEditingChange:renderEditingStatus,getDoc:()=>doc,getRoom:()=>activeRoom,applyRoomMindChange,commit,toast,actions,copySelection,pasteSelection,getStructureState:()=>advancedUI?.structureState()||{},icon});
 templateUI=installTemplatePicker({storage:templateStorage,getLocation:()=>workspaceMode==='cloud'?'当前账号的云端空间':'此浏览器',getDoc:()=>doc,onCreate:createDashboardDocument,showModal,modalHeader,preview,icon,toast});
 function configureModel(options={}) {canvas.cancelAction();enhancedUI?.suspend();commit();modelSettingsUI.show(options);}
 modelSettingsUI=installModelSettingsUI({getAccount:()=>account,showModal,modalHeader,closeModal,toast});

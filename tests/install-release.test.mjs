@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, copyFile, rm, chmod, mkdir, symlink, unlink } from 'node:fs/promises';
+import { truncate, mkdtemp, writeFile, readFile, copyFile, rm, chmod, mkdir, symlink, unlink } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { releaseIdentity, sha256, archiveConfigPath, releaseConfigFingerprint, archiveImageFingerprint } from '../scripts/package-release.mjs';
 import { imageConfigFingerprint } from '../scripts/image-identity.mjs';
+import { desktopAssets, installerNames, recordInstaller } from '../desktop/publish.mjs';
 import { releaseAssets, uploadReleaseAssets } from '../scripts/publish-release-assets.mjs';
 
 const sha = 'a'.repeat(40), version = '1.3.2';
@@ -138,13 +139,20 @@ test('asset publication is idempotent, read back and never overwrites a mismatch
     if (route.endsWith('/releases/42/assets')) return Response.json(published);
     throw new Error('Unexpected GitHub request');
   };
-  assert.equal((await uploadReleaseAssets(plan, dir, { token: 'test-token', fetchImpl })).length, 4);
-  assert.equal(posted, 4);
+  await assert.rejects(uploadReleaseAssets(plan, dir, { token: 'test-token', fetchImpl: () => { throw new Error('premature request'); } }), /ENOENT/);
+  for (const name of installerNames(version)) {
+    await writeFile(path.join(dir, name), 'test');
+    await truncate(path.join(dir, name), 10_000_000);
+    await recordInstaller(dir, name, version, sha);
+  }
+  assets.push(...await desktopAssets(dir, version, sha));
+  assert.equal((await uploadReleaseAssets(plan, dir, { token: 'test-token', fetchImpl })).length, 10);
+  assert.equal(posted, 10);
   await uploadReleaseAssets(plan, dir, { token: 'test-token', fetchImpl });
-  assert.equal(posted, 4);
-  published[0].digest = 'sha256:' + '0'.repeat(64);
+  assert.equal(posted, 10);
+  published[4].digest = 'sha256:' + '0'.repeat(64);
   await assert.rejects(uploadReleaseAssets(plan, dir, { token: 'test-token', fetchImpl }), /refusing to overwrite/);
-  assert.equal(posted, 4);
+  assert.equal(posted, 10);
 });
 
 async function installer(t, env = {}) {
