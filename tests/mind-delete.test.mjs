@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import vm from 'node:vm';
 import { createDiagram, createNode, createEdge, clone, validateDiagram } from '../dist/model.js';
 import { descendants } from '../dist/graph-structure.js';
-import { buildOutlineIndex, outlineSelection } from '../dist/outline-model.js';
+import { reflowMindTree, buildOutlineIndex, outlineSelection } from '../dist/outline-model.js';
 import { branchVisibility } from '../dist/diagram-navigation-model.js';
 import { createCloudWorkspace } from '../dist/cloud-workspace.js';
 import { validateWorkspace } from '../dist/workspace-schema.js';
@@ -18,7 +18,7 @@ function harness(initial=fixture(),selected=['a'],selectedEdges=[]){
   const status={textContent:'',classList:{add(){},remove(){}}};
   const c=vm.createContext({doc,documents:[doc],histories:new Map(),activeRoom:null,canEdit:()=>true,homeVisible:false,
     workspaceMode:'local',cloudLocalError:null,accountUI:null,cloudTemplates:[],storageBlocked:false,KEY:'workspace',enhancedUI:null,
-    document:{activeElement:null},$:()=>status,clone,validateDiagram,descendants,buildOutlineIndex,outlineSelection,icon:()=>'',
+    document:{activeElement:null},$:()=>status,clone,validateDiagram,descendants,reflowMindTree,buildOutlineIndex,outlineSelection,icon:()=>'',
     localStorage:{setItem:(key,value)=>stored.set(key,value)},toast:message=>notices.push(message),
     updateChrome(){},renderInspector(){},renderCloudSaveStatus(){},
     canvas:{doc,collapsedNodes:new Set(['a']),cancelAction(){},getSelection:()=>selection,setSelection(nodes=[],edges=[]){selection={nodes:[...nodes],edges:[...edges]};},setDocument(value){this.doc=value;renders.push(value);}},
@@ -91,14 +91,21 @@ test('branch deletion persists through the real cloud queue and restores with on
   assert.equal(c.removeSelected(),false);assert.equal(c.doc,original);assert.deepEqual(clone(c.history()),before);
 });
 
-test('collaborative branch deletion uses the room transaction and preserves private history, including rejected edits',()=>{
+test('collaborative branch deletion uses the room transaction and preserves private history, including rejected edits',async()=>{
   for(const reject of [false,true]){
     const source=fixture(),h=harness(source),c=h.c,saved=h.stored.get(c.KEY),before=clone(c.history());let received;
     c.activeRoom={role:'editor'};c.roomBaseline=clone(source);c.roomRecovery=null;c.collabUI={update(){}};
-    c.collab={commit(base,next){assert.deepEqual(clone(base),source);received=next;if(reject)throw new Error('协作已暂停');},getDoc:()=>clone(source)};
-    vm.runInContext(section('function commitRoom()','function resetRoom()'),c);
-    assert.equal(c.removeSelected(),!reject);assert.deepEqual(clone(received.nodes.map(n=>n.id)),['root','b','bb','other']);
+    c.flushEditors=()=>{};c.collab={async applySnapshot(base,next){assert.deepEqual(clone(base),source);received=next;if(reject){
+      c.doc=clone(source);c.doc.nodes[1].y=760;
+      throw Object.assign(new Error('冲突'),{code:'snapshot_conflict'});
+    }c.doc=next;} };
+    vm.runInContext(section('async function applyDocumentChange(', 'async function restoreDeletedFile('),c);
+    vm.runInContext(section('async function applyRoomMindChange(', 'function removeSelected('),c);
+    assert.equal(await c.removeSelected(),!reject);assert.deepEqual(clone(received.nodes.map(n=>n.id)),['root','b','bb','other']);
     assert.deepEqual(clone(c.documents[0]),source);assert.equal(h.stored.get(c.KEY),saved);assert.deepEqual(clone(c.history()),before);
-    if(reject){assert.deepEqual(clone(c.doc),source);assert.deepEqual(clone(c.roomRecovery),clone(received));}
+    if(reject){
+      assert.equal(c.doc.nodes[1].y,760);assert.equal(c.roomRecovery,null);
+      assert.deepEqual(clone(c.canvas.getSelection().nodes),['a']);assert.match(h.notices.at(-1),/同伴已更新/);
+    }else assert.deepEqual(clone(c.canvas.getSelection().nodes),['root']);
   }
 });

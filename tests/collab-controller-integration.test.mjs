@@ -5,12 +5,13 @@ import { handleCollabRequest } from '../worker/collab-api.js';
 import { hashAccountSubject, hashOwnerEmail } from '../worker/account-api.js';
 import { createCollabClient } from '../dist/collab-client.js';
 import { createDiagram, createNode } from '../dist/model.js';
+import { applyOutlineOperation } from '../dist/outline-model.js';
 
 const ORIGIN = 'https://flowline.invalid', ROOT = '/api/collab/rooms';
 const clone = value => JSON.parse(JSON.stringify(value));
 const pause = () => new Promise(resolve => setImmediate(resolve));
 
-async function setup(t) {
+async function setup(t, diagram) {
   const db = sqliteD1(), env = { DB: db, FLOWLINE_OWNER_EMAIL_HASH: await hashOwnerEmail('site-owner@example.invalid') };
   const subjects = {}, clients = [], time = 20000 * 86400000 + 120000;
   t.after(() => { clients.forEach(client => client.reset()); db.close(); });
@@ -30,7 +31,8 @@ async function setup(t) {
     const response = await api(user, url, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     const value = await response.json(); assert.ok(response.ok, `${response.status}: ${JSON.stringify(value)}`); return value;
   }
-  const original = createDiagram('blank'); original.nodes = [createNode('rect', 0, 0, { id: 'topic', label: '甲乙' })];
+  const original = diagram ?? createDiagram('blank');
+  if (!diagram) original.nodes = [createNode('rect', 0, 0, { id: 'topic', label: '甲乙' })];
   const created = await json('alice', ROOT, 'POST', { diagram: original }), id = created.room.id;
   const role = (user, value) => json('alice', `${ROOT}/${id}/members`, 'PUT', { email: `${user}@example.invalid`, role: value });
   await role('bob', 'editor'); await role('carol', 'viewer');
@@ -99,4 +101,50 @@ test('structural undo protection survives a round trip through the actual persis
   const b = await editor.value.load(s.id), changed = clone(b.diagram); changed.nodes.find(node => node.id === 'shared-new').label = '同伴的后续文字'; editor.value.commit(b.diagram, changed); await editor.value.flush();
   await owner.value.retry(); assert.equal(owner.value.undo(), null); await owner.value.flush();
   const fresh = s.client('carol'); await fresh.value.load(s.id); assert.equal(fresh.value.getDoc().nodes.find(node => node.id === 'shared-new').label, '同伴的后续文字');
+});
+
+async function mindRoom(t) {
+  let diagram = createDiagram('blank-mind');
+  const add = id => {
+    const result = applyOutlineOperation(diagram, { type: 'add-child', id });
+    diagram = result.document;
+    return result.focusId;
+  };
+  const root = diagram.nodes[0].id, a = add(root), b = add(root);
+  add(a); const a2 = add(a), a3 = add(a);
+  add(b); add(b); add(b);
+  diagram.nodes.push(createNode('round', 0, 2000, { id: 'other' }));
+  const room = await setup(t, diagram), owner = room.client('alice').value, editor = room.client('bob').value;
+  const { diagram: before } = await owner.load(room.id);
+  const after = applyOutlineOperation(before, { type: 'delete', id: a3 }).document;
+  await owner.applySnapshot(before, after);
+  await editor.load(room.id);
+  const reload = async () => (await room.client('carol').value.load(room.id)).diagram;
+  return { owner, editor, before, after, a2, b, reload };
+}
+
+for (const direction of ['undo', 'redo']) test(`mind ${direction} does not restore old positions over a peer's newer branch layout`, async t => {
+  const { owner, editor, a2, b, reload } = await mindRoom(t);
+  if (direction === 'redo') { await owner.undo(); await editor.retry(); }
+  const base = editor.getDoc();
+  const next = applyOutlineOperation(base, { type: 'add-child', id: direction === 'undo' ? b : a2 }).document;
+  await editor.applySnapshot(base, next);
+  if (direction === 'redo') await owner.retry();
+  assert.equal(await owner[direction](), null);
+  assert.deepEqual(owner.getDoc(), next);
+  assert.deepEqual(await reload(), next);
+});
+
+test('mind undo leaves peer text and a separate tree editable without losing their changes', async t => {
+  const { owner, editor, before, after, b, reload } = await mindRoom(t);
+  const peer = applyOutlineOperation(after, { type: 'add-child', id: 'other' }).document;
+  peer.nodes.find(node => node.id === b).label = '同伴修改';
+  await editor.applySnapshot(after, peer);
+  await owner.undo();
+  const expected = clone(before);
+  expected.nodes.push(peer.nodes.at(-1));
+  expected.nodes.find(node => node.id === b).label = '同伴修改';
+  expected.edges.push(peer.edges.at(-1));
+  assert.deepEqual(owner.getDoc(), expected);
+  assert.deepEqual(await reload(), expected);
 });

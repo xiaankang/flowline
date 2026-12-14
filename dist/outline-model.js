@@ -1,4 +1,4 @@
-import { clone, createNode, createEdge, validateDiagram } from './model.js';
+import { clone, createNode, createEdge, isContainerShape, validateDiagram } from './model.js';
 
 const fail = message => { throw new Error(message); };
 
@@ -64,28 +64,94 @@ export function outlineSelection(index, ids) {
   return included;
 }
 
-/** Hierarchy actions arrange the forest once; text changes leave all geometry alone. */
+const TOPIC_GAP = 32;
+const protectedTopic = node => node.locked || node.groupId || node.parentId || node.isGroup || isContainerShape(node.shape);
+
+// Explicit vertical routing is a separate layout chosen by the user.
+const protectedEdge = edge => edge.waypoints?.length || !['left','right'].includes(edge.sourceSide)
+  || !['left','right'].includes(edge.targetSide);
+
+// A subtree can extend much farther above its parent than below it. Keep both
+// extents so unequal branches never overlap when their parents are centered.
+function planOutline(index, rootId = null) {
+  const selected = rootId ? outlineSubtree(index, rootId) : null;
+  const positions = new Map(), columns = { left: [], right: [] };
+  for (const { id, node, parentId, depth } of index.rows) {
+    if (selected && !selected.has(id)) continue;
+    const parent = positions.get(parentId), edge = index.incoming.get(id);
+    // Automatic edits preserve the two sides of a template. Each entire branch
+    // grows outwards from the root, even after moving a topic to a new parent.
+    const side = parent?.side || (parent && rootId && edge.sourceSide === 'left' ? 'left' : 'right');
+    const item = { node, parent, depth, edge, side: parent ? side : null, left: [], right: [], above: node.h / 2, below: node.h / 2 };
+    positions.set(id, item);
+    if (parent) parent[side].push(item);
+    columns[side][depth] = Math.max(columns[side][depth] || 0, node.w);
+  }
+  for (const id of index.postorder) {
+    const item = positions.get(id);
+    if (!item) continue;
+    for (const children of [item.left, item.right]) {
+      if (!children.length) continue;
+      let bottom = -TOPIC_GAP;
+      for (const child of children) {
+        child.dy = bottom + TOPIC_GAP + child.above;
+        bottom = child.dy + child.below;
+      }
+      const center = (children[0].dy + children.at(-1).dy) / 2;
+      for (const child of children) child.dy -= center;
+      item.above = Math.max(item.above, center);
+      item.below = Math.max(item.below, bottom - center);
+    }
+  }
+  let nextTop = 0;
+  for (const item of positions.values()) {
+    const { node, parent, side, depth } = item;
+    if (!parent) {
+      item.x = rootId ? node.x : 0;
+      item.y = rootId ? node.y : nextTop + item.above - node.h / 2;
+      nextTop += item.above + item.below + 72;
+    } else {
+      const width = parent.side ? columns[side][depth - 1] : columns.right[0];
+      item.x = side === 'left'
+        ? parent.x + parent.node.w - width - 100 - node.w
+        : parent.x + width + 100;
+      item.y = parent.y + (parent.node.h - node.h) / 2 + item.dy;
+    }
+  }
+  return positions;
+}
+
+function applyPositions(positions) {
+  for (const { node, edge, side, x, y } of positions.values()) {
+    node.x = x; node.y = y;
+    if (edge) { edge.sourceSide = side; edge.targetSide = side === 'left' ? 'right' : 'left'; }
+  }
+}
+
+/** Reflow a single tree in a pending edit. Decline unsafe moves without partial writes. */
+export function reflowMindTree(document, anchorId) {
+  const index = buildOutlineIndex(document);
+  if (!index.valid || !index.byId.has(anchorId) || index.byId.size !== document.nodes.length) return false;
+  let rootId = anchorId;
+  while (index.parents.has(rootId)) rootId = index.parents.get(rootId);
+  const positions = planOutline(index, rootId);
+  const others = document.nodes.filter(node => !positions.has(node.id));
+  for (const { node, edge, x, y } of positions.values()) {
+    if (protectedTopic(node) || (edge && protectedEdge(edge))) return false;
+    if (!(x >= -100000 && y >= -100000 && x + node.w <= 100000 && y + node.h <= 100000)) return false;
+    if (node.id !== rootId && others.some(other =>
+      x < other.x + other.w && x + node.w > other.x && y < other.y + other.h && y + node.h > other.y)) return false;
+  }
+  applyPositions(positions);
+  return true;
+}
+
+/** Explicit arrange/import normalizes the entire forest into right-facing columns. */
 export function layoutOutline(document) {
   const index = buildOutlineIndex(document);
   if (!index.valid) fail(index.errors.join(' '));
   if (!index.rows.length) return document;
-  const widthAtDepth = new Map(), xAtDepth = new Map(), heights = new Map(), childHeights = new Map();
-  for (const row of index.rows) widthAtDepth.set(row.depth, Math.max(widthAtDepth.get(row.depth) || 0, row.node.w));
-  let x = 0;
-  for (let depth = 0; widthAtDepth.has(depth); depth++) { xAtDepth.set(depth, x); x += widthAtDepth.get(depth) + 100; }
-  for (const id of index.postorder) {
-    const node = index.byId.get(id), children = index.children.get(id);
-    const childHeight = children.reduce((sum, child) => sum + heights.get(child), 0) + Math.max(0, children.length - 1) * 48;
-    childHeights.set(id, childHeight); heights.set(id, Math.max(node.h, childHeight));
-  }
-  const tops = new Map(); let nextY = 0;
-  for (const id of index.roots) { tops.set(id, nextY); nextY += heights.get(id) + 72; }
-  for (const row of index.rows) {
-    const top = tops.get(row.id), height = heights.get(row.id);
-    row.node.x = xAtDepth.get(row.depth); row.node.y = top + (height - row.node.h) / 2;
-    let childTop = top + (height - childHeights.get(row.id)) / 2;
-    for (const id of index.children.get(row.id)) { tops.set(id, childTop); childTop += heights.get(id) + 48; }
-  }
+  applyPositions(planOutline(index));
   // Extremely deep/large imports remain valid and can still be searched and folded.
   for (const [axis, size] of [['x', 'w'], ['y', 'h']]) {
     const low = Math.min(...document.nodes.map(node => node[axis]));
@@ -93,9 +159,11 @@ export function layoutOutline(document) {
     const padding = Math.max(...document.nodes.map(node => node[size]));
     const scale = high - low + padding > 199000 ? (199000 - padding) / Math.max(1, high - low) : 1;
     const offset = (high - low) * scale + padding > 99000 ? -99000 : 0;
-    for (const node of document.nodes) node[axis] = Math.round(((node[axis] - low) * scale + offset) * 100) / 100;
+    for (const node of document.nodes) {
+      const value = (node[axis] - low) * scale + offset;
+      node[axis] = scale === 1 ? value : Math.round(value * 100) / 100;
+    }
   }
-  for (const edge of document.edges) { edge.sourceSide = 'right'; edge.targetSide = 'left'; }
   return document;
 }
 
@@ -109,12 +177,32 @@ function reorderChildren(document, index, parentId, ordered) {
   }
 }
 
+// With locked geometry, find space for the new topic without moving its neighbours.
+function placeWithoutReflow(document, created, parent, edge) {
+  const occupied = document.nodes;
+  if (!parent) {
+    created.y = Math.max(0, ...occupied.map(n => n.y + n.h)) + 48;
+    return;
+  }
+  const siblings = new Set(document.edges.filter(e => e.source === parent.id && e.sourceSide === edge.sourceSide).map(e => e.target));
+  const children = occupied.filter(n => siblings.has(n.id));
+  created.x = edge.sourceSide === 'left' ? parent.x - created.w - 100 : parent.x + parent.w + 100;
+  created.y = children.length ? Math.max(...children.map(n => n.y + n.h)) + TOPIC_GAP : parent.y + (parent.h - created.h) / 2;
+  const obstacles = occupied.filter(n => !isContainerShape(n.shape) && created.x < n.x + n.w + 12 && created.x + created.w + 12 > n.x);
+  for (const other of obstacles.sort((a,b) => a.y - b.y)) {
+    if (created.y + created.h + 12 <= other.y) break;
+    if (created.y < other.y + other.h + 12) created.y = other.y + other.h + TOPIC_GAP;
+  }
+  if (Math.abs(created.x) > 100000 || Math.abs(created.y) > 100000) fail('当前位置空间不足，请先整理主题布局');
+}
+
 /** Returns a complete, validated single-undo transaction; never mutates its input. */
 export function applyOutlineOperation(document, operation) {
   const next = validateDiagram(clone(document));
   if (next.kind !== 'mind') fail('请先打开一份思维导图。');
   const index = buildOutlineIndex(next), type = operation?.type;
-  let node = index.byId.get(operation?.id), focusId = node?.id || null;
+  const node = index.byId.get(operation?.id);
+  let focusId = node?.id || null, addition;
   if (type !== 'add-root' && !node) fail('这个主题已不存在，请重新选择。');
   if (type === 'rename') {
     if (typeof operation.label !== 'string' || operation.label.length > 4000) fail('主题文字最多 4000 个字符。');
@@ -131,9 +219,18 @@ export function applyOutlineOperation(document, operation) {
     const basis = parent || node;
     const created = createNode('round', 0, 0, { label: '新主题', w: 168, h: 60, ...(basis ? { fill: basis.fill === '#7864d9' ? '#f0edff' : basis.fill, stroke: basis.stroke === '#7864d9' ? '#aa9be1' : basis.stroke, textColor: basis.textColor === '#ffffff' ? '#39415d' : basis.textColor, fontSize: basis.fontSize } : {}) });
     next.nodes.push(created); focusId = created.id;
+    addition = { created, parent };
     if (parent) {
-      const edge = createEdge(parent.id, created.id, { sourceSide: 'right', targetSide: 'left', route: 'curve', color: created.stroke });
       const previousEdge = type === 'add-sibling' ? index.incoming.get(node.id) : null;
+      const reference = previousEdge || index.incoming.get(index.children.get(parent.id)[0]);
+      const left = reference ? reference.sourceSide === 'left' : index.incoming.get(parent.id)?.targetSide === 'right';
+      const edge = createEdge(parent.id, created.id, { sourceSide: left ? 'left' : 'right', targetSide: left ? 'right' : 'left', route: 'curve', color: created.stroke });
+      const sample = index.byId.get(reference?.target);
+      if (sample?.shape === 'round' && sample.fill === created.fill && sample.stroke === created.stroke && sample.fontSize === created.fontSize) {
+        Object.assign(created, { w: sample.w, h: sample.h, bold: sample.bold });
+        edge.color = reference.color;
+      }
+      addition.edge = edge;
       if (previousEdge) next.edges.splice(next.edges.findIndex(item => item.id === previousEdge.id) + 1, 0, edge);
       else next.edges.push(edge);
     } else if (node && type === 'add-sibling') {
@@ -169,11 +266,10 @@ export function applyOutlineOperation(document, operation) {
     next.edges = next.edges.filter(edge => !deleted.has(edge.source) && !deleted.has(edge.target));
     focusId = parentId || siblings[position + 1] || siblings[position - 1] || null;
   } else fail('不支持的大纲操作。');
-  if(next.nodes.some(n=>n.locked||n.parentId||n.isGroup)) {
-    // Preserve manually arranged groups and locked positions during outline edits.
-    const existing=new Set(document.nodes.map(n=>n.id));let bottom=Math.max(0,...next.nodes.filter(n=>existing.has(n.id)).map(n=>n.y+n.h))+48;
-    for(const created of next.nodes.filter(n=>!existing.has(n.id))){created.x=0;created.y=bottom;bottom+=created.h+48;}
-  } else layoutOutline(next);
+  const editsForest = (!parentId && type !== 'add-child') || (type === 'outdent' && index.roots.includes(parentId));
+  if (!editsForest && reflowMindTree(next, focusId)) return { document: validateDiagram(next), focusId };
+  if (editsForest && !next.nodes.some(protectedTopic) && !next.edges.some(protectedEdge)) layoutOutline(next);
+  else if (addition) placeWithoutReflow(document, addition.created, addition.parent, addition.edge);
   return { document: validateDiagram(next), focusId };
 }
 

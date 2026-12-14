@@ -124,16 +124,21 @@ test('read-only and unchanged layouts do not consume history or claim a successf
   assert.ok(!h.notices.includes('已整理主题布局'));
 });
 
-test('room layouts use the collaboration commit and never write private history or storage, including rejection',()=>{
+test('room layouts use the collaboration commit and never write private history or storage, including rejection',async()=>{
   for(const reject of [false,true]){
     const source=graph(335),h=harness(source),c=h.c,saved=h.stored.get(c.KEY),before=clone(c.history());let received;
     c.activeRoom={role:'editor'};c.roomBaseline=clone(source);c.roomRecovery=null;c.collabUI={update(){}};
-    c.collab={commit(base,next){assert.deepEqual(clone(base),source);assertBounded(next);received=next;if(reject)throw new Error('协作已暂停');},getDoc:()=>clone(source)};
-    vm.runInContext(section('function commitRoom()','function resetRoom()'),c);
-    assert.equal(c.layoutMind(),!reject);assert.ok(received);
+    c.flushEditors=()=>{};c.collab={async applySnapshot(base,next){assert.deepEqual(clone(base),source);assertBounded(next);received=next;if(reject){
+      c.doc=clone(source);c.doc.nodes[1].y=760;
+      throw Object.assign(new Error('冲突'),{code:'snapshot_conflict'});
+    }c.doc=next;} };
+    vm.runInContext(section('async function applyDocumentChange(', 'async function restoreDeletedFile('),c);
+    vm.runInContext(section('async function applyRoomMindChange(', 'function removeSelected('),c);
+    assert.equal(await c.layoutMind(),!reject);assert.ok(received);
     assert.deepEqual(clone(c.documents[0]),source);assert.equal(h.stored.get(c.KEY),saved);assert.deepEqual(clone(c.history()),before);
     assert.equal(h.notices.includes('已整理主题布局'),!reject);
-    if(reject)assert.deepEqual(clone(c.doc),source);else assertBounded(c.doc);
+    if(reject){assert.equal(c.doc.nodes[1].y,760);assert.match(h.notices.at(-1),/同伴已更新/);}
+    else assertBounded(c.doc);
   }
 });
 

@@ -38,7 +38,9 @@ export function installCollabUI({ getAccount, getRoomState, getDoc, showModal, c
       for (const nodeId of Array.isArray(peer.selection) ? peer.selection : []) if (nodes.has(nodeId)) user.selection.add(nodeId);
       users.set(id, user);
     }
-    return `<span class="collab-online-count">${Math.min(users.size, 8)} 人在线</span><div class="collab-peers">${[...users.values()].slice(0, 8).map(user => {
+    // The initial room snapshot arrives before the first presence poll.
+    if (!users.size) return '';
+    return `<span class="collab-online-count">${users.size} 人在线</span><div class="collab-peers">${[...users.values()].slice(0, 8).map(user => {
       const selected = [...user.selection], labels = selected.slice(0, 2).map(id => nodes.get(id)).join('、');
       const suffix = selected.length > 2 ? ` 等 ${selected.length} 个图形` : '';
       const name = user.name + (user.subject === account()?.subject ? '（我）' : '');

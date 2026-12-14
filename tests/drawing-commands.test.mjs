@@ -44,3 +44,12 @@ test('one-layer and extreme ordering retain the order within a multiselection',(
   assert.equal(reorderSelection(doc,['b','c'],'backward'),false);
   assert.equal(reorderSelection(doc,[], 'front'),false);
 });
+
+test('horizontal continuation on a mind map makes room for a second branch',()=>{
+  const doc=createDiagram('blank-mind'),root=doc.nodes[0];
+  const a=appendConnectedNode(doc,root.id,'right');
+  const b=appendConnectedNode(doc,root.id,'right');
+  assert.equal(a.x,b.x);
+  assert.equal(root.y,(a.y+b.y)/2);
+  assert.ok(a.y+a.h<b.y);
+});

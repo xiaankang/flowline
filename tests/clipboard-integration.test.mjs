@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { createDiagram, createNode, createEdge, clone, validateDiagram } from '../dist/model.js';
 import { createGraphClipboard, createGraphFragment, insertGraphFragment } from '../dist/graph-clipboard.js';
 import { descendants } from '../dist/graph-structure.js';
-import { buildOutlineIndex, outlineSelection } from '../dist/outline-model.js';
+import { reflowMindTree, buildOutlineIndex, outlineSelection } from '../dist/outline-model.js';
 
 const source = readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
 const section = (from, to, text = source) => {
@@ -48,7 +48,7 @@ function harness({ storage = memoryStorage(), browserClipboard = null, account =
   const c = vm.createContext({
     account: { subject: account, authenticated: true, allowed: true }, workspaceMode: 'cloud', activeRoom: null, doc: fixture(), clipboard: null,
     homeVisible: false, workspaceLocked: false, JSON, Promise,
-    createGraphFragment, insertGraphFragment, validateDiagram, descendants, buildOutlineIndex, outlineSelection,
+    createGraphFragment, insertGraphFragment, validateDiagram, descendants, reflowMindTree, buildOutlineIndex, outlineSelection,
     enhancedUI: { suspend() {} },
     collab: { isHistoryBusy: () => historyBusy, isSnapshotBusy: () => snapshotBusy },
     canvas: { cancelAction() {}, setDocument() {}, getSelection: () => clone(selection), setSelection: (nodes = [], edges = []) => { selection = { nodes: [...nodes], edges: [...edges] }; } },

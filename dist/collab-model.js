@@ -5,6 +5,7 @@ const NODE_FIELDS = ['shape', 'x', 'y', 'w', 'h', 'label', 'fill', 'stroke', 'te
 const EDGE_FIELDS = ['source', 'target', 'sourceSide', 'targetSide', 'label', 'color', 'style', 'route', 'lineWidth', 'startArrow', 'endArrow', 'waypoints', 'labelOffsetX', 'labelOffsetY', 'autoRoute', 'lineJump'];
 const OPTIONAL = new Set(['parentId','groupId','locked','isGroup','waypoints','labelOffsetX','labelOffsetY','autoRoute','lineJump']);
 const META_FIELDS = ['version', 'id', 'name', 'kind', 'updatedAt'];
+const MAX_ORDER = 1e12;
 const invalid = message => Object.assign(new Error(message || '协作图数据无效'), { code: 'collab_invalid' });
 const staleText = () => Object.assign(new Error('文字已被更新，当前输入已保留，请重新确认后提交'), { code: 'stale_text' });
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -26,7 +27,7 @@ function entity(map, id, allowed) {
     if (typeof map.get(key) !== type) throw invalid('协作图字段缺失或类型无效');
   }
   if (!(map.get('label') instanceof Y.Text)) throw invalid('协作图缺少文字对象');
-  if (!Number.isFinite(map.get('_order')) || Math.abs(map.get('_order')) > 1e12) throw invalid('图形层级无效');
+  if (!Number.isFinite(map.get('_order')) || Math.abs(map.get('_order')) > MAX_ORDER) throw invalid('图形层级无效');
   // Rich-text attributes are not part of the plain-label schema.
   for (const part of map.get('label').toDelta()) if (typeof part.insert !== 'string' || part.attributes) throw invalid('协作图文字格式无效');
   const value = Object.fromEntries(allowed.filter(key=>!OPTIONAL.has(key)||map.has(key)).map(key => [key, key === 'label' ? map.get(key).toString() : key==='waypoints'?JSON.parse(map.get(key)):map.get(key)]));
@@ -105,6 +106,39 @@ export function replaceText(text, before, after) {
   if (insert) text.insert(start, insert);
 }
 
+// Edge order is also mind-map sibling order. Fit a run of new items between
+// its neighbours without writing existing ranks into the local undo history.
+function insertionOrders(map, items, old) {
+  const orders = new Map();
+  const pending = [];
+  let left, tail = Math.max(-1, ...[...map.values()].map(value => value.get('_order')));
+  for (let end = 0; end <= items.length; end++) {
+    const id = items[end]?.id, right = map.get(id)?.get('_order');
+    if (end < items.length && right === undefined) {
+      if (!old.has(id)) pending.push(id); // skip deletions by a peer
+      continue;
+    }
+    if (pending.length) {
+      // A stale diff must not reverse a peer's layer change. Append in that case.
+      const append = right === undefined || right < left;
+      const low = append ? tail : left ?? right - pending.length - 1;
+      const step = append ? 1 : (right - low) / (pending.length + 1);
+      let previous = low;
+      for (const [i, key] of pending.entries()) {
+        const rank = low + step * (i + 1);
+        // Concurrent inserts can tie, and repeated subdivisions can exhaust
+        // floating-point precision. Reuse the explicit layer reorder below.
+        if (rank <= previous || (!append && rank >= right) || Math.abs(rank) > MAX_ORDER) return null;
+        orders.set(key, rank); previous = rank;
+      }
+      if (append) tail = previous;
+      pending.length = 0;
+    }
+    left = right;
+  }
+  return orders;
+}
+
 /** Submit only fields changed by this UI operation, never a whole remote snapshot. */
 export function applyDiagramDiff(ydoc, base, next, origin, { preflight = true } = {}) {
   const before = validateDiagram(base), after = validateDiagram(next), current = validateCollabDocument(ydoc);
@@ -133,12 +167,14 @@ export function applyDiagramDiff(ydoc, base, next, origin, { preflight = true } 
     for (const [type, allowed] of [['nodes', NODE_FIELDS], ['edges', EDGE_FIELDS]]) {
       const map = ydoc.getMap(type), old = new Map(before[type].map(item => [item.id, item])), fresh = new Map(after[type].map(item => [item.id, item]));
       for (const item of before[type]) if (!fresh.has(item.id) && map.has(item.id)) { map.delete(item.id); changes[type].add(item.id); changes.removed.push(`${type}:${item.id}`); changes.changed = true; }
-      let maxOrder = Math.max(-1, ...[...map.values()].map(value => value.get('_order')));
-      for (const item of after[type]) {
+      const commonBefore = before[type].filter(item => fresh.has(item.id)).map(item => item.id);
+      const commonAfter = after[type].filter(item => old.has(item.id)).map(item => item.id);
+      const orders = equal(commonBefore, commonAfter) ? insertionOrders(map, after[type], old) : null;
+      for (const [index, item] of after[type].entries()) {
         const previous = old.get(item.id); let live = map.get(item.id);
         if (!previous) {
           if (live) throw invalid('协作图新增编号已存在');
-          live = makeEntity(item, allowed, ++maxOrder); map.set(item.id, live); changes.added.push(`${type}:${item.id}`); changes[type].add(item.id); changes.changed = true;
+          live = makeEntity(item, allowed, orders?.get(item.id) ?? index); map.set(item.id, live); changes.added.push(`${type}:${item.id}`); changes[type].add(item.id); changes.changed = true;
         } else if (live) {
           for (const key of allowed) if (!equal(previous[key], item[key])) {
             if (key === 'label') replaceText(live.get(key), previous[key], item[key]); else if(item[key]===undefined)live.delete(key);else live.set(key, key==='waypoints'?JSON.stringify(item[key]):item[key]);
@@ -147,9 +183,7 @@ export function applyDiagramDiff(ydoc, base, next, origin, { preflight = true } 
         }
         // A peer's deletion wins over stale local field edits: never resurrect it.
       }
-      const commonBefore = before[type].filter(item => fresh.has(item.id)).map(item => item.id);
-      const commonAfter = after[type].filter(item => old.has(item.id)).map(item => item.id);
-      if (!equal(commonBefore, commonAfter)) {
+      if (!orders) {
         // Layer operations intentionally reorder this visible set. Peer additions
         // retain their own rank and tie-break by ID, without deleting their entry.
         after[type].forEach((item, index) => { const live = map.get(item.id); if (live && live.get('_order') !== index) { live.set('_order', index); changes[type].add(item.id); changes.changed = true; } });

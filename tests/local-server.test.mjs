@@ -190,6 +190,7 @@ test('workspace entry requires a session and retains private or collaboration de
   assert.match((await s.call('/auth')).data, /auth.js/);
   assert.match((await s.call('/auth.html')).data, /auth.js/);
   await s.call('/auth.css');
+  assert.equal((await s.call('/auth-night.svg')).headers.get('content-type'), 'image/svg+xml');
   const admin = await s.enroll('admin', true);
   assert.match((await s.call('/?doc=private-test', admin)).data, /app.js/);
   await s.call('/index.html', admin, undefined, { method: 'HEAD' });

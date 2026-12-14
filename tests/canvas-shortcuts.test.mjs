@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { DOMParser } from '@xmldom/xmldom';
 import { branchIndex, navigateMindTopic } from '../dist/diagram-navigation-model.js';
 import { createDiagram, createNode, createEdge, isContainerShape, clone } from '../dist/model.js';
-import { buildOutlineIndex } from '../dist/outline-model.js';
+import { reflowMindTree, applyOutlineOperation, buildOutlineIndex } from '../dist/outline-model.js';
 
 const app = readFileSync(new URL('../dist/app.js', import.meta.url), 'utf8');
 const enhancements = readFileSync(new URL('../dist/enhancements.js', import.meta.url), 'utf8');
@@ -41,7 +41,7 @@ function harness({kind='flow'}={}) {
     actions: Object.fromEntries(['group', 'ungroup', 'toggle-lock', 'layer-backward', 'layer-forward', 'layer-back', 'layer-front'].map(name => [name, () => calls.push(name)])),
     restore: direction => calls.push(direction), duplicateSelection: () => calls.push('duplicate'), saveWorkspace: () => calls.push('save'),
     removeSelected: () => calls.push('delete'), selectedNodes: () => c.doc.nodes.filter(node=>selection.nodes.includes(node.id)), openEdit: () => calls.push('edit'), addBranch: sibling => calls.push(['branch',!!sibling]),
-    navigateMindTopic,createNode,createEdge,isContainerShape,clone,buildOutlineIndex,branchPending:false,account:{subject:'test'},activeRoom:null,
+    navigateMindTopic,createNode,createEdge,isContainerShape,clone,reflowMindTree,applyOutlineOperation,buildOutlineIndex,branchPending:false,account:{subject:'test'},activeRoom:null,
     coord:value=>value,canEdit:()=>!c.canvas.readOnly,toast:message=>calls.push(['toast',message]),commit:()=>calls.push('commit'),
     applyDocumentChange:async next=>{c.doc=next;calls.push('commit');return true;},
     setTool: tool => calls.push(['tool', tool]), addShape: shape => calls.push(['shape', shape]),

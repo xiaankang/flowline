@@ -14,7 +14,7 @@ import { createPersistentDraftStore } from './cloud-draft-store.js';
 import { installWorkspaceLibraryUI } from './workspace-library-ui.js';
 import { installCollabLibraryUI } from './collab-library-ui.js';
 import { installOutlineUI } from './outline-ui.js';
-import { buildOutlineIndex, outlineSelection, layoutOutline } from './outline-model.js';
+import { buildOutlineIndex, outlineSelection, layoutOutline, reflowMindTree, applyOutlineOperation } from './outline-model.js';
 import { installDiagramNavigation } from './diagram-navigation.js';
 import { navigateMindTopic } from './diagram-navigation-model.js';
 import { validateWorkspace } from './workspace-schema.js';
@@ -149,7 +149,7 @@ function applyAiDiagram(next, sourceSnapshot) {
   // pending until the server acknowledges; network failures keep this edit in memory.
   if(!persist()){doc=previous;documents[index]=previous;return false;}
   h.undo.push(h.snapshot);if(h.undo.length>80)h.undo.shift();h.redo=[];h.snapshot=JSON.stringify(doc);
-  canvas.setDocument(doc,{fit:true});canvas.setSelection();setLibrary(doc.kind);updateChrome();renderInspector();
+  showAiResult(sourceSnapshot);canvas.setSelection();setLibrary(doc.kind);updateChrome();renderInspector();
   closeModal();toast('AI 修改已应用，点击撤销可一次恢复原图');return true;
 }
 
@@ -188,8 +188,17 @@ async function restoreDeletedFile(value) {
   try{await cloud.flush();toast('文件已从回收站恢复，可继续编辑');}catch(error){toast('恢复尚未保存，当前内容已保留：'+error.message);throw error;}return true;
 }
 
+function showAiResult(before){
+  if(doc.kind==='mind'){
+    const collapsed=canvas.getCollapsed(),folded=new Set(collapsed),previous=new Set(before.nodes.map(n=>n.id));
+    // Expanding a folded topic should reveal its new children, leaving other folds alone.
+    for(const edge of doc.edges)if(!previous.has(edge.target))folded.delete(edge.source);
+    if(folded.size!==collapsed.length)canvas.setCollapsed([...folded],{notify:true});
+  }
+  canvas.setDocument(doc,{fit:true});
+}
 async function applyRoomAiDiagram(next,sourceSnapshot){
-  try{await collab.applySnapshot(sourceSnapshot,next);roomRecovery=null;canvas.setDocument(doc,{fit:true});closeModal();toast('AI 修改已同步，可撤销自己的这次操作');return true;}
+  try{await collab.applySnapshot(sourceSnapshot,next);roomRecovery=null;showAiResult(sourceSnapshot);closeModal();toast('AI 修改已同步，可撤销自己的这次操作');return true;}
   catch(error){roomRecovery=collab.getPendingSnapshot?.()||null;toast(error.message);throw error;}
 }
 
@@ -236,14 +245,35 @@ function updateEdgeProperty(prop,value){if(!canEdit())return;
   const preview=document.querySelector('#edge-style-preview');if(preview&&edges.length)preview.innerHTML=connectionPreview(edges[0],doc.kind,'inspector-line');
 }
 function selectedNodes(){const s=new Set(canvas.getSelection().nodes);return doc.nodes.filter(n=>s.has(n.id));}
+// A branch edit can move siblings outside the selection. Check the entire
+// diagram revision before publishing those positions to a shared document.
+async function applyRoomMindChange(next,base,{fit=false}={}){
+  const room=activeRoom;
+  if(!room||base.kind!=='mind')return false;
+  try{
+    const applied=await applyDocumentChange(next,base,{message:'',fit});
+    return applied&&activeRoom===room&&doc.id===base.id&&canEdit();
+  }catch(error){
+    if(activeRoom===room)toast(['stale_snapshot','snapshot_conflict'].includes(error.code)
+      ?'同伴已更新思维导图，本次修改未应用，请确认后重试':error.message);
+    return false;
+  }
+}
 function removeSelected(selectionOverride){
   if(!canEdit())return false;
   enhancedUI?.suspend();canvas.cancelAction();
   const selection=selectionOverride||canvas.getSelection();let ids=descendants(doc,selection.nodes),focusId=null;
+  const affectedTrees=new Set();
   if(doc.kind==='mind'&&ids.size){
     const index=buildOutlineIndex(doc);
     if(!index.valid){toast('主题存在循环或多个上级，暂不能删除整支。请先选择多余连线删除，再重试。');return false;}
     ids=outlineSelection(index,ids);
+    for(const id of ids){
+      const parentId=index.parents.get(id);
+      if(!parentId||ids.has(parentId))continue;
+      let root=parentId;while(index.parents.has(root))root=index.parents.get(root);
+      affectedTrees.add(root);
+    }
     const first=selection.nodes.find(id=>index.byId.has(id));
     let parent=index.parents.get(first);
     while(parent&&ids.has(parent))parent=index.parents.get(parent);
@@ -254,7 +284,14 @@ function removeSelected(selectionOverride){
   let next;
   try{next=validateDiagram({...doc,nodes:doc.nodes.filter(node=>!ids.has(node.id)),edges:doc.edges.filter(edge=>!ids.has(edge.source)&&!ids.has(edge.target)&&!selection.edges.includes(edge.id))});}
   catch(error){toast(error.message);return false;}
+  for(const root of affectedTrees)reflowMindTree(next,root);
   if(JSON.stringify(next)===JSON.stringify(doc))return false;
+  if(activeRoom&&doc.kind==='mind'&&ids.size){
+    return applyRoomMindChange(next,clone(doc)).then(applied=>{
+      if(applied)canvas.setSelection(focusId?[focusId]:[]);
+      return applied;
+    });
+  }
   if(activeRoom){doc=next;if(!commitRoom())return false;}
   else{
     const previous=doc,index=documents.findIndex(item=>item.id===doc.id),h=history();
@@ -307,7 +344,7 @@ async function cutSelection({dataTransfer}={}){
     // A pending inline edit may not have reached doc while the clipboard waited.
     enhancedUI?.suspend();canvas.cancelAction();
     if(snapshot!==JSON.stringify(doc)){toast('画布已变化，原内容已保留。请重新选择并剪切。');return false;}
-    if(!removeSelected({nodes:result.fragment.nodes.map(node=>node.id),edges:[]}))return false;
+    if(!await removeSelected({nodes:result.fragment.nodes.map(node=>node.id),edges:[]}))return false;
     toast('已剪切，可在其他作品中粘贴');return true;
   }catch(error){toast(error.message);return false;}
 }
@@ -326,46 +363,67 @@ for(const type of ['copy','cut','paste'])document.addEventListener(type,event=>{
     }
   }catch(error){event.preventDefault();toast(error.message);}
 });
-async function addBranch(sibling=false){if(!canEdit()||branchPending)return false;
-  if(doc.kind!=='mind')return false;
-  const tree=buildOutlineIndex(doc);if(!tree.valid){toast('请先整理主题的循环或多上级连线，再添加分支');return false;}
-  const selected=selectedNodes()[0];if(!selected)return toast('先选择一个主题，再添加分支');if(doc.nodes.length>=1000||doc.edges.length>=3000)return toast('超出画布容量');
-  let parent=selected;if(sibling){const edge=doc.edges.find(e=>e.target===selected.id);parent=doc.nodes.find(n=>n.id===edge?.source);if(!parent)parent=selected;}
-  const outgoing=sibling&&parent!==selected?doc.edges.find(e=>e.target===selected.id):doc.edges.find(e=>e.source===parent.id),incoming=doc.edges.find(e=>e.target===parent.id);
-  const left=outgoing?outgoing.sourceSide==='left':incoming?.targetSide==='right';
-  const children=doc.edges.filter(e=>e.source===parent.id&&e.sourceSide===(left?'left':'right')).map(e=>doc.nodes.find(n=>n.id===e.target)).filter(Boolean);
-  const x=left?parent.x-278:parent.x+parent.w+110;let y=children.length?Math.max(...children.map(n=>n.y+n.h))+38:parent.y;
-  while(doc.nodes.some(n=>!isContainerShape(n.shape)&&x<n.x+n.w+12&&x+168+12>n.x&&y<n.y+n.h+12&&y+72>n.y)) y+=90;
-  if(x<-100000||x>100000||y>100000)return toast('当前位置空间不足，请先整理主题布局');
-  const n=createNode('round',coord(x),coord(y),{label:'新主题',w:168,h:60,fill:parent.fill==='#7864d9'?'#f0edff':parent.fill,stroke:parent.stroke==='#7864d9'?'#aa9be1':parent.stroke,textColor:parent.textColor==='#ffffff'?'#39415d':parent.textColor,fontSize:parent.fontSize});
-  const base=clone(doc),next=clone(doc),subject=account?.subject,roomId=activeRoom?.id;
-  next.nodes.push(n);const edge=createEdge(parent.id,n.id,{sourceSide:left?'left':'right',targetSide:left?'right':'left',route:'curve',color:n.stroke});
-  const siblingEdge=sibling&&parent!==selected?next.edges.findIndex(e=>e.target===selected.id):-1;
-  if(siblingEdge>=0)next.edges.splice(siblingEdge+1,0,edge);else next.edges.push(edge);
+async function addBranch(sibling=false){
+  if(!canEdit()||branchPending||doc.kind!=='mind')return false;
+  const selected=selectedNodes()[0];if(!selected)return toast('先选择一个主题，再添加分支');
+  const subject=account?.subject,roomId=activeRoom?.id,documentId=doc.id;
+  const current=()=>doc.id===documentId&&account?.subject===subject&&activeRoom?.id===roomId&&canEdit();
+  const originalParent=doc.edges.find(e=>e.target===selected.id)?.source;
   branchPending=true;
   try{
-    const saved=await applyDocumentChange(next,base,{message:''});
-    if(!saved||doc.id!==base.id||account?.subject!==subject||activeRoom?.id!==roomId||!canEdit())return false;
-    canvas.focusElements({nodes:[n.id]});openEdit({type:'node',id:n.id});return true;
+    for(let attempt=0;attempt<3;attempt++){
+      const base=clone(doc),tree=buildOutlineIndex(base);
+      if(!tree.valid){toast('请先整理主题的循环或多上级连线，再添加分支');return false;}
+      if(!tree.byId.has(selected.id)||tree.parents.get(selected.id)!==originalParent){
+        toast('所选主题已移动或删除，请重新选择');return false;
+      }
+      const type=sibling&&originalParent?'add-sibling':'add-child';
+      const {document:next,focusId}=applyOutlineOperation(base,{type,id:selected.id});
+      try{
+        if(!await applyDocumentChange(next,base,{message:''})||!current())return false;
+      }catch(error){
+        // Only rebuild an uncommitted insertion after an explicit version rejection.
+        // Never replay a possibly accepted network write or an AI preview.
+        const rejected=['stale_snapshot','snapshot_conflict'].includes(error.code);
+        if(!roomId||!rejected||attempt===2||!current()||selectedNodes()[0]?.id!==selected.id)throw error;
+        // A peer's automatic reflow may move existing topics. A manual drag
+        // must not be silently undone by replaying our own layout on top.
+        const moved=doc.nodes.some(node=>{
+          const before=tree.byId.get(node.id);
+          return before&&(node.x!==before.x||node.y!==before.y);
+        });
+        if(moved){
+          const check=clone(doc);
+          if(!reflowMindTree(check,selected.id)||check.nodes.some((n,i)=>n.x!==doc.nodes[i].x||n.y!==doc.nodes[i].y)){
+            toast('同伴已调整主题位置，请确认布局后再添加');return false;
+          }
+        }
+        continue;
+      }
+      canvas.focusElements({nodes:[focusId]});openEdit({type:'node',id:focusId});return true;
+    }
   }catch(error){toast(error.message);return false;}finally{branchPending=false;}
 }
 function layoutMind(){if(!canEdit())return false;
   if(doc.kind!=='mind'){toast('整理主题布局用于思维导图');return false;}
-  if(doc.nodes.some(n=>n.locked||n.parentId||isContainerShape(n.shape))){toast('含锁定图形或容器，请使用工具栏的自动排版，可预览并保留位置');return false;}
+  if(doc.nodes.some(n=>n.locked||n.groupId||n.parentId||isContainerShape(n.shape))){toast('含锁定图形、组合或容器，请使用工具栏的自动排版，可预览并保留位置');return false;}
   let next;
   try{
     next=layoutOutline(clone(doc));
     next.edges.forEach(e=>Object.assign(e,{route:'curve',sourceSide:'right',targetSide:'left'}));next=validateDiagram(next);
   }catch(error){toast(`无法整理主题布局：${error.message}`);return false;}
   if(JSON.stringify(next)===JSON.stringify(doc)){toast('主题布局无需调整');return false;}
-  if(activeRoom){doc=next;if(!commitRoom())return false;}
-  else{
-    const previous=doc,index=documents.findIndex(item=>item.id===doc.id),h=history();
-    next.updatedAt=new Date().toISOString();doc=next;documents[index]=next;
-    // As with AI batches, validate/queue persistence before consuming undo or redo.
-    if(!persist()){doc=previous;documents[index]=previous;return false;}
-    h.undo.push(h.snapshot);if(h.undo.length>80)h.undo.shift();h.redo=[];h.snapshot=JSON.stringify(doc);
+  if(activeRoom){
+    return applyRoomMindChange(next,clone(doc),{fit:true}).then(applied=>{
+      if(applied)toast('已整理主题布局');
+      return applied;
+    });
   }
+  const previous=doc,index=documents.findIndex(item=>item.id===doc.id),h=history();
+  next.updatedAt=new Date().toISOString();doc=next;documents[index]=next;
+  // As with AI batches, validate/queue persistence before consuming undo or redo.
+  if(!persist()){doc=previous;documents[index]=previous;return false;}
+  h.undo.push(h.snapshot);if(h.undo.length>80)h.undo.shift();h.redo=[];h.snapshot=JSON.stringify(doc);
   canvas.setDocument(doc,{fit:true});updateChrome();renderInspector();toast('已整理主题布局');return true;
 }
 const COLORS=['#ffffff','#f0edff','#e8f4ef','#fff4df','#fce7e7','#e5efff','#7864d9','#218579'];
@@ -1146,7 +1204,7 @@ async function importExternalDocuments(values){
   if(workspaceMode==='cloud')await cloud.flush();return true;
 }
 
-enhancedUI=installEnhancements({canvas,getDoc:()=>doc,commit,toast,actions,copySelection,pasteSelection,getStructureState:()=>advancedUI?.structureState()||{},icon});
+enhancedUI=installEnhancements({canvas,getDoc:()=>doc,getRoom:()=>activeRoom,applyRoomMindChange,commit,toast,actions,copySelection,pasteSelection,getStructureState:()=>advancedUI?.structureState()||{},icon});
 templateUI=installTemplatePicker({storage:templateStorage,getLocation:()=>workspaceMode==='cloud'?'当前账号的云端空间':'此浏览器',getDoc:()=>doc,onCreate:createDashboardDocument,showModal,modalHeader,preview,icon,toast});
 function configureModel(options={}) {canvas.cancelAction();enhancedUI?.suspend();commit();modelSettingsUI.show(options);}
 modelSettingsUI=installModelSettingsUI({getAccount:()=>account,showModal,modalHeader,closeModal,toast});

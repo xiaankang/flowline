@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createNode, createEdge, validateDiagram, clone } from '../dist/model.js';
-import { buildOutlineIndex, applyOutlineOperation, createOutlineSession, outlineSubtree, layoutOutline } from '../dist/outline-model.js';
+import { createDiagram, createNode, createEdge, validateDiagram, clone } from '../dist/model.js';
+import { buildOutlineIndex, applyOutlineOperation, createOutlineSession, outlineSubtree, layoutOutline, reflowMindTree } from '../dist/outline-model.js';
 import { outlineKeyboardAction } from '../dist/outline-ui.js';
 
 const node = (id, label = id) => createNode('round', 10, 20, { id, label, fill: '#eeffee', fontSize: 18, bold: true });
@@ -143,6 +143,96 @@ test('layout reserves room for tall parent topics instead of overlapping adjacen
   const allFirstRoot = [...outlineSubtree(buildOutlineIndex(document), 'root')].map(id => document.nodes.find(item => item.id === id));
   const nextRoot = document.nodes.find(item => item.id === 'other');
   assert.ok(Math.max(...allFirstRoot.map(item => item.y + item.h)) < nextRoot.y);
+});
+
+test('uneven branches center each parent on its immediate children and reserve full subtree extents', () => {
+  const doc = fixture();
+  const center = n => n.y + n.h / 2;
+  Object.assign(doc.nodes.find(n => n.id === 'other'), { x: -600, locked: true });
+  for (const [parent, id, w, h] of [
+    ['a', 'a2', 380, 110], ['a', 'a3', 110, 50], ['b', 'b1', 220, 140], ['b', 'b2', 140, 40],
+    ['a3', 'p', 180, 200], ['a3', 'q', 200, 90], ['b1', 'r', 170, 65], ['b1', 's', 200, 165],
+  ]) {
+    doc.nodes.push({ ...node(id), w, h }); doc.edges.push(edge(parent, id));
+  }
+  const before = clone(doc);
+  assert.equal(reflowMindTree(doc, 'q'), true);
+  assert.deepEqual(doc.nodes[0], before.nodes[0]);
+  assert.deepEqual(doc.nodes.find(n => n.id === 'other'), before.nodes.find(n => n.id === 'other'));
+  assert.deepEqual(doc.edges, before.edges);
+  const saved = validateDiagram(JSON.parse(JSON.stringify(doc)));
+  assert.equal(reflowMindTree(saved, 'b'), true);
+  assert.deepEqual(saved, doc);
+  for (const arranged of [saved, layoutOutline(clone(before))]) {
+    const tree = buildOutlineIndex(arranged);
+    for (const [id, ids] of tree.children) {
+      if (!ids.length) continue;
+      const parent = tree.byId.get(id), children = ids.map(child => tree.byId.get(child));
+      assert.equal(center(parent), (center(children[0]) + center(children.at(-1))) / 2);
+      let previous = -Infinity;
+      for (const child of children) {
+        assert.ok(child.x > parent.x + parent.w);
+        const branch = [...outlineSubtree(tree, child.id)].map(key => tree.byId.get(key));
+        assert.ok(Math.min(...branch.map(n => n.y)) > previous);
+        previous = Math.max(...branch.map(n => n.y + n.h));
+      }
+    }
+  }
+});
+
+test('adding siblings and children to a left template branch keeps both sides centered and reversible', () => {
+  const doc = createDiagram('mind'), root = doc.nodes[0];
+  const left = doc.edges.find(e => e.source === root.id && e.sourceSide === 'left').target;
+  assert.equal(reflowMindTree(doc, left), true);
+  const sibling = op(doc, 'add-sibling', left);
+  const child = op(sibling.document, 'add-child', sibling.focusId);
+  const tree = buildOutlineIndex(child.document);
+  assert.deepEqual(tree.byId.get(root.id), root);
+  assert.equal(tree.incoming.get(sibling.focusId).sourceSide, 'left');
+  assert.equal(tree.incoming.get(child.focusId).sourceSide, 'left');
+  for (const side of ['left', 'right']) {
+    const branches = tree.children.get(root.id).filter(id => tree.incoming.get(id).sourceSide === side).map(id => tree.byId.get(id));
+    const center = n => n.y + n.h / 2;
+    assert.equal(center(root), (center(branches[0]) + center(branches.at(-1))) / 2);
+    for (const branch of branches) for (const id of outlineSubtree(tree, branch.id)) {
+      const n = tree.byId.get(id), parent = tree.byId.get(tree.parents.get(id));
+      assert.ok(side === 'left' ? n.x + n.w < parent.x : n.x > parent.x + parent.w);
+    }
+  }
+  assert.deepEqual(op(child.document, 'delete', sibling.focusId).document, doc);
+});
+
+test('automatic layout declines protected, non-tree, obstructed and out-of-bounds moves atomically', () => {
+  for (const change of [
+    d => { d.nodes[3].locked = true; }, d => { d.nodes[3].groupId = 'g'; },
+    d => { d.nodes[3].shape = 'container'; }, d => { d.edges[2].waypoints = [{ x: 9, y: 10 }]; },
+    d => { d.edges[0].sourceSide = 'bottom'; d.edges[0].targetSide = 'top'; },
+    d => { d.kind = 'flow'; }, d => d.edges.push(edge('a1', 'root')), d => d.edges.push(edge('b', 'a1')),
+    d => { d.nodes[4].x = 280; }, d => { d.nodes[0].x = 99700; },
+  ]) {
+    const doc = fixture(); change(doc);
+    const before = clone(doc);
+    assert.equal(reflowMindTree(doc, 'a'), false);
+    assert.deepEqual(doc, before);
+  }
+  assert.equal(reflowMindTree(fixture(), 'unknown'), false);
+});
+
+test('adding next to locked or vertical branches preserves existing geometry and connections', () => {
+  for (const protect of [
+    d => { d.nodes[3].locked = true; },
+    d => { d.edges[0].sourceSide = 'bottom'; d.edges[0].targetSide = 'top'; },
+  ]) {
+    const doc = fixture();
+    layoutOutline(doc);
+    protect(doc);
+    const { document: next, focusId } = op(doc, 'add-child', 'a');
+    assert.deepEqual(next.nodes.filter(n => n.id !== focusId), doc.nodes);
+    assert.deepEqual(next.edges.filter(e => e.target !== focusId), doc.edges);
+    const added = next.nodes.find(n => n.id === focusId);
+    assert.ok(doc.nodes.every(n => n.x + n.w <= added.x || n.x >= added.x + added.w
+      || n.y + n.h <= added.y || n.y >= added.y + added.h));
+  }
 });
 
 test('outline sessions reject read-only and duplicate operations and submit one complete base-bound edit', async () => {

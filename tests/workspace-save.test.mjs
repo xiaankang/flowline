@@ -592,3 +592,18 @@ test('outline app handler rejects read-only edits before any CRDT or persisted/p
   const fresh = s.client('alice'); await fresh.load(s.id); assert.deepEqual(fresh.getDoc(), before);
   assert.deepEqual(clone(c.documents), s.privateBefore); assert.equal(s.h.stored.get(c.KEY), s.diskBefore);
 });
+
+test('AI extension opens just the folded parent that gained a child and undo restores the document', () => {
+  const source = createDiagram('mind');
+  const [a, b] = source.edges.filter(e => e.source === source.nodes[0].id).map(e => e.target);
+  const h = harness(source), c = h.context;
+  h.canvas.setCollapsed([a, b]);
+  const proposal = clone(source), child = createNode('round', 1400, 20, { label: '本周行动' });
+  proposal.nodes.push(child);
+  proposal.edges.push(createEdge(a, child.id, { sourceSide:'right', targetSide:'left', route:'curve' }));
+  assert.equal(c.applyAiDiagram(proposal, source), true);
+  assert.deepEqual(h.canvas.getCollapsed(), [b]);
+  assert.ok(h.canvas.getVisibleDocument().nodes.some(n => n.id === child.id));
+  c.restore('undo');
+  assert.deepEqual(clone(c.doc.nodes), source.nodes);
+});

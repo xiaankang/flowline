@@ -1,5 +1,6 @@
 import { clone, createEdge, validateDiagram } from './model.js';
 import { diagramToGraph, graphToDiagram } from './ai-graph.js';
+import { reflowMindTree } from './outline-model.js';
 import { validateGraphSpec } from './ai-schema.js';
 
 const LIMIT = 100000;
@@ -125,6 +126,11 @@ export function reconcileReviewDiagram(sourceDiagram, graphSpec) {
   const edgeById = new Map(rewrittenEdges.map(edge => [edge.id, edge]));
   const edges = [...source.edges.filter(edge => usedEdges.has(edge.id)).map(edge => edgeById.get(edge.id)), ...rewrittenEdges.filter(edge => !usedEdges.has(edge.id))];
   const diagram = validateDiagram({ ...source, nodes, edges });
+  // A structural rewrite of a horizontal tree behaves like an expansion.
+  // Text-only revisions and manually directed diagrams keep their coordinates.
+  if (diagram.kind === 'mind' && (usedEdges.size !== edges.length || usedEdges.size !== source.edges.length)) {
+    reflowMindTree(diagram, nodes[0].id);
+  }
   const nodeDiff = difference(source.nodes, diagram.nodes, ['label', 'shape']);
   const edgeDiff = difference(source.edges, diagram.edges, ['label']);
   const counts = { addedNodes: nodeDiff.added.length, removedNodes: nodeDiff.removed.length, changedNodes: nodeDiff.changed.length, addedEdges: edgeDiff.added.length, removedEdges: edgeDiff.removed.length, changedEdges: edgeDiff.changed.length };

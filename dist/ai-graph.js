@@ -1,4 +1,5 @@
 import { createNode, createEdge, uid, clone, validateDiagram } from './model.js';
+import { layoutOutline, reflowMindTree } from './outline-model.js';
 import { validateGraphSpec, GRAPH_LIMITS } from './ai-schema.js';
 
 const COORDINATE_LIMIT = 100000;
@@ -25,32 +26,6 @@ function visualNode(node, root = false) {
 function rootId(spec) {
   const targeted = new Set(spec.edges.map(edge => edge.target));
   return spec.nodes.find(node => !targeted.has(node.id))?.id || spec.nodes[0].id;
-}
-
-// For a tree, each subtree owns a vertical interval. Different depths have
-// separate columns, so varying labels and node sizes cannot overlap.
-function layoutTree(spec, visuals) {
-  const children = new Map(spec.nodes.map(node => [node.id, []]));
-  spec.edges.forEach(edge => children.get(edge.source).push(edge.target));
-  const root = rootId(spec), depth = new Map([[root, 0]]), spans = new Map(), widths = [];
-  function measure(id) {
-    const node = visuals.get(id), level = depth.get(id);
-    widths[level] = Math.max(widths[level] || 0, node.w);
-    const nested = children.get(id);
-    nested.forEach(child => depth.set(child, level + 1));
-    const inner = nested.reduce((sum, child) => sum + measure(child), 0) + Math.max(0, nested.length - 1) * 48;
-    const span = Math.max(node.h, inner); spans.set(id, span); return span;
-  }
-  measure(root);
-  const columns = []; widths.forEach((width, index) => { columns[index] = index ? columns[index - 1] + widths[index - 1] + 120 : 0; });
-  function place(id, top) {
-    const node = visuals.get(id), span = spans.get(id), nested = children.get(id);
-    node.x = columns[depth.get(id)]; node.y = top + (span - node.h) / 2;
-    const inner = nested.reduce((sum, child) => sum + spans.get(child), 0) + Math.max(0, nested.length - 1) * 48;
-    let childTop = top + (span - inner) / 2;
-    for (const child of nested) { place(child, childTop); childTop += spans.get(child) + 48; }
-  }
-  place(root, 0);
 }
 
 // Collapse strongly connected components before ranking a flow. Loops remain
@@ -94,8 +69,12 @@ function layoutFlow(spec, visuals) {
   });
 }
 
-function ports(source, target, kind, side = 'right') {
-  if (kind === 'mind') return { sourceSide: side, targetSide: side === 'right' ? 'left' : 'right', route: 'curve' };
+function branchPorts(side = 'right') {
+  return { sourceSide: side, targetSide: side === 'right' ? 'left' : 'right' };
+}
+
+function ports(source, target, kind) {
+  if (kind === 'mind') return { ...branchPorts(), route: 'curve' };
   if (target.y >= source.y + source.h + 20) return { sourceSide: 'bottom', targetSide: 'top', route: 'orthogonal' };
   if (target.y + target.h <= source.y - 20) return { sourceSide: 'left', targetSide: 'left', route: 'orthogonal' };
   return target.x >= source.x ? { sourceSide: 'right', targetSide: 'left', route: 'orthogonal' } : { sourceSide: 'left', targetSide: 'right', route: 'orthogonal' };
@@ -104,12 +83,14 @@ function ports(source, target, kind, side = 'right') {
 export function graphToDiagram(value) {
   const spec = validateGraphSpec(value), root = rootId(spec);
   const visuals = new Map(spec.nodes.map(node => [node.id, visualNode(node, node.id === root)]));
-  if (spec.kind === 'mind') layoutTree(spec, visuals); else layoutFlow(spec, visuals);
+  if (spec.kind === 'flow') layoutFlow(spec, visuals);
   const edges = spec.edges.map(edge => {
     const source = visuals.get(edge.source), target = visuals.get(edge.target);
     return createEdge(source.id, target.id, { label: edge.label, ...ports(source, target, spec.kind) });
   });
-  return validateDiagram({ version: 1, id: uid(), name: spec.title, kind: spec.kind, nodes: [...visuals.values()], edges, updatedAt: new Date().toISOString() });
+  const diagram = { version: 1, id: uid(), name: spec.title, kind: spec.kind, nodes: [...visuals.values()], edges, updatedAt: new Date().toISOString() };
+  if (spec.kind === 'mind') layoutOutline(diagram);
+  return validateDiagram(diagram);
 }
 
 const compact = (value, limit) => value.length > limit ? value.slice(0, limit - 1) + '…' : value;
@@ -167,19 +148,26 @@ export function mergeExpansion(value, expansion, focusId) {
   if (spec.nodes.some(node => node.id !== focusId && originalIds.has(node.id))) throw new Error('扩展结果不能修改或重复引用画布中其他已有节点');
   if (doc.nodes.length + spec.nodes.length - 1 > 1000 || doc.edges.length + spec.edges.length > 3000) throw new Error('扩展后将超过画布的 1000 个图形或 3000 条连线上限');
   const visuals = new Map(spec.nodes.map(node => [node.id, node.id === focusId ? clone(focus) : visualNode(node)]));
-  layoutTree(spec, visuals);
-  const layoutAnchor = visuals.get(focusId), offset = { x: focus.x - layoutAnchor.x, y: focus.y - layoutAnchor.y };
-  for (const node of visuals.values()) { node.x += offset.x; node.y += offset.y; }
   const additions = spec.nodes.filter(node => node.id !== focusId).map(node => visuals.get(node.id));
   const parentEdge = doc.edges.find(edge => edge.target === focusId), parent = doc.nodes.find(node => node.id === parentEdge?.source);
   const preferredSide = parent && parent.x > focus.x ? 'left' : 'right';
+  const newEdges = spec.edges.map(edge => createEdge(visuals.get(edge.source).id, visuals.get(edge.target).id, {
+    label: edge.label, ...branchPorts(preferredSide), route: doc.kind === 'mind' ? 'curve' : 'orthogonal',
+  }));
+  const next = { ...doc, nodes: [...doc.nodes, ...additions], edges: [...doc.edges, ...newEdges], updatedAt: new Date().toISOString() };
+  if (doc.kind === 'mind' && reflowMindTree(next, focusId)) return validateDiagram(next);
+
+  // Flowcharts and protected/manual trees keep their original nodes in place.
+  // Only lay out the new branch, then find space on either side of its anchor.
+  const anchor = visuals.get(focusId);
+  layoutOutline({ kind: 'mind', nodes: [anchor, ...additions], edges: newEdges });
+  for (const node of additions) { node.x += focus.x - anchor.x; node.y += focus.y - anchor.y; }
   const placement = findExpansionPlacement(doc.nodes, additions, focus, preferredSide);
-  const positioned = new Map(placement.nodes.map(node => [node.id, node]));
-  const newEdges = spec.edges.map(edge => {
-    const from = visuals.get(edge.source), to = visuals.get(edge.target);
-    const source = edge.source === focusId ? focus : positioned.get(from.id), target = positioned.get(to.id);
-    const side = target.x + target.w / 2 >= source.x + source.w / 2 ? 'right' : 'left';
-    return createEdge(source.id, target.id, { label: edge.label, sourceSide: side, targetSide: side === 'right' ? 'left' : 'right', route: doc.kind === 'mind' ? 'curve' : 'orthogonal' });
-  });
-  return validateDiagram({ ...doc, nodes: [...doc.nodes, ...placement.nodes], edges: [...doc.edges, ...newEdges], updatedAt: new Date().toISOString() });
+  const positioned = new Map([focus, ...placement.nodes].map(node => [node.id, node]));
+  for (const edge of newEdges) {
+    const source = positioned.get(edge.source), target = positioned.get(edge.target);
+    const right = target.x + target.w / 2 >= source.x + source.w / 2;
+    Object.assign(edge, branchPorts(right ? 'right' : 'left'));
+  }
+  return validateDiagram({ ...next, nodes: [...doc.nodes, ...placement.nodes] });
 }

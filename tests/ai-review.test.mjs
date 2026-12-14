@@ -166,3 +166,21 @@ test('input and diff snapshots are independent; invalid rewrites fail without ch
     assert.throws(() => reconcileReviewDiagram(source, invalid)); assert.deepEqual(source, before);
   }
 });
+
+test('a structural AI rewrite reflows horizontal mind topics while a rename leaves them in place', () => {
+  const original = createDiagram('blank-mind'), root = original.nodes[0];
+  const child = createNode('round', 700, 450, { label: '原分支' });
+  original.nodes.push(child);
+  original.edges.push(createEdge(root.id, child.id, { sourceSide:'right', targetSide:'left', route:'curve' }));
+  const spec = diagramToGraph(original);
+  spec.nodes[1].label = '修订分支';
+  const renamed = reconcileReviewDiagram(original, spec).diagram;
+  assert.equal(renamed.nodes[1].y, child.y);
+  spec.nodes.push({ id:'new', label:'补充', type:'topic' });
+  spec.edges.push({ source:root.id, target:'new', label:'' });
+  const [r, a, b] = reconcileReviewDiagram(original, spec).diagram.nodes;
+  assert.deepEqual(r, root);
+  assert.equal(a.x, b.x);
+  assert.ok(a.y + a.h < b.y);
+  assert.equal(r.y + r.h / 2, (a.y + a.h / 2 + b.y + b.h / 2) / 2);
+});

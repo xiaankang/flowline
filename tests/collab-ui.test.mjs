@@ -195,3 +195,13 @@ test('done closes sharing without leaving the current collaborative document', a
   h.click({ collabAction: 'done' }); await settle();
   assert.equal(h.modal.open, false); assert.equal(leaves, 0); assert.equal(h.bar.hidden, false);
 });
+
+test('the room hides a pending presence count, then counts users independently of the avatar limit', t => {
+  const h = harness(t, { ...room, peers: [] });
+  h.api.update();
+  assert.doesNotMatch(h.bar.innerHTML, /0 人在线/);
+  const peers = Array.from({ length: 9 }, (_, i) => ({ subject: 'user'+i, name: '伙伴'+i }));
+  h.setRoom({ ...room, peers });
+  assert.match(h.bar.innerHTML, /9 人在线/);
+  assert.equal(h.bar.innerHTML.match(/class="collab-peer"/g).length, 8);
+});

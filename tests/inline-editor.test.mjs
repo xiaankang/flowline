@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { installEnhancements } from '../dist/enhancements.js';
 import { createDiagram, createNode } from '../dist/model.js';
 
-function harness(t, shape = 'circle', overrides = {}, kind = 'flow') {
+function harness(t, shape = 'circle', overrides = {}, kind = 'flow', options = {}) {
   const listeners = new Map(), created = [], commits = [], visible = [], field = { value: '' };
   let doc = createDiagram('blank'), viewport = { x: 50, y: 40, zoom: 1 };
   const node = createNode(shape, 100, 120, overrides); doc.nodes.push(node);
@@ -30,7 +30,7 @@ function harness(t, shape = 'circle', overrides = {}, kind = 'flow') {
     getViewport: () => viewport, container: { append() {}, getBoundingClientRect: () => ({ width: 1000, height: 800 }) },
   };
   doc.kind=kind; const actions={child:()=>commits.push('add-child')};
-  const ui = installEnhancements({ canvas, getDoc: () => doc, commit: () => commits.push(node.label), toast() {}, actions, icon: () => '' });
+  const ui = installEnhancements({ canvas, getDoc: () => doc, commit: () => commits.push(node.label), toast() {}, actions, icon: () => '', ...options });
   const key = (name, extra = {}) => created.at(-1).input.listeners.keydown({ key: name, preventDefault() {}, stopPropagation() {}, ...extra });
   return { ui, node, canvas, commits, visible, field, created, key, viewport: value => { viewport = value; ui.positionEditor(); }, switchDoc() { doc = createDiagram('blank'); ui.positionEditor(); } };
 }
@@ -87,4 +87,20 @@ for (const kind of ['flow','mind']) test(`${kind} inline Tab preserves native fo
   assert.deepEqual(h.commits,[]);
   h.key('Tab');assert.deepEqual(h.commits,kind==='mind'?['真实主题','add-child']:[]);
   if(kind==='mind')assert.match(h.created.at(-1).wrapper.innerHTML,/Tab 子主题/);
+});
+
+test('shared mind quick drawing does not mutate live nodes or open an editor on a stale layout', async t => {
+  let proposal, original, selection;
+  const h=harness(t,'round',{},'mind',{
+    getRoom:()=>({id:'shared'}),
+    async applyRoomMindChange(next,base){proposal=next;original=base;return false;},
+  });
+  h.canvas.setSelection=ids=>{selection=ids;};
+  assert.equal(await h.ui.continueDrawing('right'),false);
+  assert.equal(original.nodes.length,1);
+  assert.equal(proposal.nodes.length,2);
+  assert.deepEqual(h.node,original.nodes[0]);
+  assert.equal(selection,undefined);assert.deepEqual(h.commits,[]);assert.deepEqual(h.created,[]);
+  assert.equal(await h.ui.continueDrawing('left'),false);
+  assert.equal(original.nodes.length,1);
 });

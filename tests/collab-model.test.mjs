@@ -2,12 +2,77 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as Y from '../dist/vendor-yjs.js';
 import { createDiagram, createNode, createEdge } from '../dist/model.js';
+import { applyOutlineOperation, buildOutlineIndex } from '../dist/outline-model.js';
 import { createCollabDocument, materializeCollabDocument, validateCollabDocument, applyDiagramDiff, encodeBase64, decodeBase64 } from '../dist/collab-model.js';
 
 const clone = value => JSON.parse(JSON.stringify(value));
 function fixture() { const d = createDiagram('blank'); d.nodes = [createNode('rect', 0, 0, { id: 'n1', label: '甲乙' }), createNode('rect', 300, 0, { id: 'n2', label: '终点' })]; d.edges = [createEdge('n1', 'n2', { id: 'e1' })]; return d; }
 function peers(t) { const base = fixture(), a = createCollabDocument(base), b = new Y.Doc(); Y.applyUpdate(b, Y.encodeStateAsUpdate(a)); t.after(() => { a.destroy(); b.destroy(); }); return { base, a, b }; }
 function exchange(a, b) { const au = Y.encodeStateAsUpdate(a), bu = Y.encodeStateAsUpdate(b); Y.applyUpdate(a, bu); Y.applyUpdate(b, au); }
+
+test('a mind sibling stays immediately after its anchor through sync, reload and the next layout', t => {
+  let base = createDiagram('blank-mind');
+  const root = base.nodes[0].id;
+  for (let i = 0; i < 3; i++) base = applyOutlineOperation(base, { type: 'add-child', id: root }).document;
+  const [first, second, third] = buildOutlineIndex(base).children.get(root);
+  const { document: next, focusId } = applyOutlineOperation(base, { type: 'add-sibling', id: first });
+  const room = createCollabDocument(base), reopened = new Y.Doc();
+  t.after(() => { room.destroy(); reopened.destroy(); });
+  const changes = applyDiagramDiff(room, base, next, 'local');
+  Y.applyUpdate(reopened, Y.encodeStateAsUpdate(room));
+  const saved = materializeCollabDocument(reopened);
+  assert.deepEqual(buildOutlineIndex(saved).children.get(root), [first, focusId, second, third]);
+  assert.deepEqual(saved, next);
+  assert.deepEqual(applyOutlineOperation(saved, { type: 'delete', id: focusId }).document, base);
+  assert.equal(changes.edges.size, 1);
+});
+
+test('insertions and deletions preserve peer ranks and undo only the local insertion', t => {
+  const { base, a, b } = peers(t), origin = {};
+  const undo = new Y.UndoManager(a.getMap('nodes'), { trackedOrigins: new Set([origin]), captureTimeout: 0 });
+  t.after(() => undo.destroy());
+  const node = id => createNode('rect', 0, 0, { id });
+  const ids = doc => materializeCollabDocument(doc).nodes.map(n => n.id);
+  const local = clone(base);
+  local.nodes.splice(1, 0, node('middle'), node('middle2'));
+  local.nodes.unshift(node('first'));
+  const changes = applyDiagramDiff(a, base, local, origin);
+  assert.deepEqual([...changes.nodes], ['first', 'middle', 'middle2']);
+  const peer = clone(base); peer.nodes.push(node('tail'));
+  assert.deepEqual([...applyDiagramDiff(b, base, peer, 'peer').nodes], ['tail']);
+  exchange(a, b);
+  assert.deepEqual(ids(b), ['first', 'n1', 'middle', 'middle2', 'n2', 'tail']);
+  undo.undo(); exchange(a, b);
+  assert.deepEqual(ids(b), ['n1', 'n2', 'tail']);
+  undo.redo(); exchange(a, b);
+  assert.deepEqual(ids(a), ids(b));
+  assert.deepEqual(ids(b), ['first', 'n1', 'middle', 'middle2', 'n2', 'tail']);
+  const saved = materializeCollabDocument(b), changed = clone(saved);
+  changed.nodes.splice(2, 2, node('replacement'));
+  applyDiagramDiff(b, saved, changed, 'peer'); exchange(a, b);
+  assert.deepEqual(ids(a), ['first', 'n1', 'replacement', 'n2', 'tail']);
+});
+
+test('concurrent inserts in the same gap can be separated again and undone by the second editor', t => {
+  const { base, a, b } = peers(t);
+  const insert = (before, id, index) => {
+    const next = clone(before);
+    next.nodes.splice(index, 0, createNode('rect', 0, 0, { id }));
+    return next;
+  };
+  applyDiagramDiff(a, base, insert(base, 'left', 1), 'a');
+  applyDiagramDiff(b, base, insert(base, 'right', 1), 'b');
+  exchange(a, b);
+  const merged = materializeCollabDocument(b);
+  assert.deepEqual(merged.nodes.map(n => n.id), ['n1', 'left', 'right', 'n2']);
+  const undo = new Y.UndoManager(b.getMap('nodes'), { trackedOrigins: new Set(['b']), captureTimeout: 0 });
+  t.after(() => undo.destroy());
+  const split = insert(merged, 'between', 2);
+  applyDiagramDiff(b, merged, split, 'b'); exchange(a, b);
+  assert.deepEqual(materializeCollabDocument(a), split);
+  undo.undo(); exchange(a, b);
+  assert.deepEqual(materializeCollabDocument(a), merged);
+});
 
 test('collaborative document round-trips all graph fields and rejects hidden data/shared types', () => {
   const original = fixture(), doc = createCollabDocument(original);

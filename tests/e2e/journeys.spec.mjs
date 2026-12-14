@@ -99,6 +99,21 @@ test('思维导图新增、编辑、折叠和持久化', async ({ page }) => {
   await expect(node(page, '升级演练')).toBeVisible();
 });
 
+async function invite(page, teammate) {
+  await page.getByRole('button', { name: '协作', exact: true }).click();
+  await page.getByRole('textbox', { name: '协作副本名称' }).fill('双人回归');
+  await page.getByRole('button', { name: '创建并邀请' }).click();
+  await expect(page.locator('.collab-member')).toHaveCount(1);
+  await page.getByRole('textbox', { name: '好友登录邮箱' }).fill('teammate@example.test');
+  await expect(page.getByRole('textbox', { name: '好友登录邮箱' })).toHaveValue('teammate@example.test');
+  await page.getByRole('button', { name: '添加成员', exact: true }).click();
+  await expect(page.locator('.collab-member').filter({ hasText: 'teammate@example.test' })).toBeVisible();
+  await page.getByRole('button', { name: '完成', exact: true }).click();
+  const sharedUrl = page.url();
+  expect(sharedUrl).toContain('collab=');
+  await teammate.goto(sharedUrl);
+}
+
 test('双账号协作、撤销保留队友修改、降级为仅查看', async ({ page, browser, app }) => {
   const teammateContext = await browser.newContext({ baseURL: app.origin, viewport: { width: 1440, height: 1000 } });
   try {
@@ -112,18 +127,7 @@ test('双账号协作、撤销保留队友修改、降级为仅查看', async ({
     await page.getByRole('textbox', { name: '编辑文字', exact: true }).fill('乙的步骤');
     await page.getByRole('textbox', { name: '编辑文字', exact: true }).press('Enter');
     await saved(page);
-    await page.getByRole('button', { name: '协作', exact: true }).click();
-    await page.getByRole('textbox', { name: '协作副本名称' }).fill('双人回归');
-    await page.getByRole('button', { name: '创建并邀请' }).click();
-    await expect(page.locator('.collab-member')).toHaveCount(1);
-    await page.getByRole('textbox', { name: '好友登录邮箱' }).fill('teammate@example.test');
-    await expect(page.getByRole('textbox', { name: '好友登录邮箱' })).toHaveValue('teammate@example.test');
-    await page.getByRole('button', { name: '添加成员', exact: true }).click();
-    await expect(page.locator('.collab-member').filter({ hasText: 'teammate@example.test' })).toBeVisible();
-    await page.getByRole('button', { name: '完成', exact: true }).click();
-    const sharedUrl = page.url();
-    expect(sharedUrl).toContain('collab=');
-    await teammate.goto(sharedUrl);
+    await invite(page, teammate);
     await expect(node(teammate, '甲的步骤')).toBeVisible();
     await edit(page, node(page, '甲的步骤'), '甲已修改');
     await expect(node(teammate, '甲已修改')).toBeVisible();
@@ -169,4 +173,75 @@ test('AI 配置入口、HTTP 模拟模型生成预览、编辑保存', async ({ 
   await expect.poll(async () => (await workspace(page)).documents.find(item => item.name === '模拟模型生成流程')?.nodes.map(item => item.label)).toEqual(['收到需求', '测试通过后交付']);
   await page.reload();
   await expect(node(page, '测试通过后交付')).toBeVisible();
+});
+
+async function addTopic(page, key, label) {
+  await page.keyboard.press(key);
+  const input = page.getByRole('textbox', { name: '编辑文字', exact: true });
+  await input.fill(label);
+  await input.press('Enter');
+  await expect(node(page, label)).toBeVisible();
+}
+
+test('脑图在两支连续添加子主题后自动居中、错开并保存位置', async ({ page }) => {
+  await register(page);
+  await create(page, 'mind', '自动排版');
+  await node(page, '中心主题').click();
+  await addTopic(page, 'Tab', '策划');
+  await addTopic(page, 'Enter', '执行');
+  await node(page, '策划').click();
+  await addTopic(page, 'Tab', '选题');
+  await addTopic(page, 'Enter', '预算');
+  await addTopic(page, 'Enter', '确认');
+  await node(page, '执行').click();
+  await addTopic(page, 'Tab', '准备');
+  await addTopic(page, 'Enter', '发布');
+  await saved(page);
+  await expect.poll(async () => (await workspace(page)).documents[0].nodes.at(-1).label).toBe('发布');
+  const doc = (await workspace(page)).documents[0];
+  const center = label => {
+    const topic = doc.nodes.find(n => n.label === label);
+    return topic.y + topic.h / 2;
+  };
+  for (const [parent, first, last] of [['策划', '选题', '确认'], ['执行', '准备', '发布'], ['中心主题', '策划', '执行']]) {
+    expect(center(parent)).toBeCloseTo((center(first) + center(last)) / 2, 1);
+  }
+  expect(center('准备') - center('确认')).toBeGreaterThan(60);
+  await page.reload();
+  for (const topic of doc.nodes) {
+    await expect(node(page, topic.label)).toHaveAttribute('transform', `translate(${topic.x},${topic.y})`);
+  }
+});
+
+test('双人同时在两个分支添加子主题，刷新后位置与内容一致', async ({ page, browser, app }) => {
+  const teammate = await browser.newPage({ baseURL: app.origin, viewport: { width: 1440, height: 1000 } });
+  try {
+    await register(teammate, { email: 'teammate@example.test', name: '协作者乙' });
+    await register(page, { name: '协作者甲' });
+    await create(page, 'mind', '协作排版');
+    await node(page, '中心主题').click();
+    await addTopic(page, 'Tab', '规划');
+    await addTopic(page, 'Enter', '实施');
+    await saved(page);
+    await invite(page, teammate);
+    for (let step = 1; step <= 2; step++) {
+      await Promise.all([node(page, '规划').click(), node(teammate, '实施').click()]);
+      await Promise.all([addTopic(page, 'Tab', '方案' + step), addTopic(teammate, 'Tab', '任务' + step)]);
+      await expect(node(teammate, '方案' + step)).toBeVisible();
+      await expect(node(page, '任务' + step)).toBeVisible();
+    }
+    const topics = p => p.locator('#canvas .canvas-node[role=button]');
+    const geometry = p => topics(p).evaluateAll(items => items.map(item => [item.getAttribute('aria-label'), item.getAttribute('transform')]));
+    await expect(topics(page)).toHaveCount(7);
+    const before = await geometry(page);
+    await expect.poll(() => geometry(teammate)).toEqual(before);
+    await Promise.all([page.reload(), teammate.reload()]);
+    for (const p of [page, teammate]) {
+      await expect.poll(() => geometry(p)).toEqual(before);
+      await expect(p.locator('#collab-bar')).toContainText('2 人在线');
+    }
+    expect((await workspace(page)).documents[0].nodes).toHaveLength(3);
+  } finally {
+    await teammate.close();
+  }
 });

@@ -136,3 +136,31 @@ test('expansion avoids occupied positions near coordinate bounds and respects do
   const full = createDiagram('blank'); full.nodes = Array.from({ length: 1000 }, (_, i) => createNode('rect', (i % 25) * 300, Math.floor(i / 25) * 150));
   assert.throws(() => mergeExpansion(full, expansion(full.nodes[0]), full.nodes[0].id), /上限/);
 });
+
+test('AI expansion keeps adjacent mind branches centered and separate across successive previews', () => {
+  const spec = graph('mind');
+  spec.edges[1].source = 's';
+  const initial = graphToDiagram(spec), before = clone(initial);
+  const [root, a, b] = initial.nodes;
+  const first = mergeExpansion(initial, expansion(a, 'mind'), a.id);
+  const preview = clone(first);
+  const second = mergeExpansion(first, expansion(b, 'mind'), b.id);
+  assert.deepEqual(initial, before);
+  assert.deepEqual(first, preview);
+  assert.deepEqual(second.nodes[0], root);
+  assert.equal(second.nodes.length, 7);
+  assert.deepEqual(second.edges.slice(0, 2), initial.edges);
+  noOverlaps(second.nodes);
+  const [center, upper, lower, a1, a2, b1, b2] = second.nodes;
+  const y = n => n.y + n.h / 2;
+  for (const [parent, top, bottom] of [[center, upper, lower], [upper, a1, a2], [lower, b1, b2]]) {
+    assert.equal(y(parent), (y(top) + y(bottom)) / 2);
+    assert.ok(top.x > parent.x + parent.w && bottom.x === top.x);
+  }
+  assert.ok(a2.y + a2.h < b1.y);
+  const locked = clone(initial);
+  locked.nodes[1].locked = true;
+  const protectedResult = mergeExpansion(locked, expansion(b, 'mind'), b.id);
+  assert.deepEqual(protectedResult.nodes.slice(0, 3), locked.nodes);
+  noOverlaps(protectedResult.nodes);
+});

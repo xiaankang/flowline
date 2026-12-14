@@ -1,5 +1,6 @@
 import * as Y from './vendor-yjs.js';
 import { applyDiagramDiff, materializeCollabDocument, encodeBase64, decodeBase64 } from './collab-model.js';
+import { buildOutlineIndex } from './outline-model.js';
 import { withRequestId } from './request-error.js';
 
 const copy = value => value == null ? value : JSON.parse(JSON.stringify(value));
@@ -7,8 +8,34 @@ const noop = () => {};
 const OPTIONAL_FIELDS = ['parentId', 'groupId', 'locked', 'isGroup', 'waypoints', 'labelOffsetX', 'labelOffsetY', 'autoRoute', 'lineJump'];
 const optionalFieldKey = (type, id, key) => JSON.stringify([type, id, key]);
 const groupMembershipKey = groupId => optionalFieldKey('groups', groupId, 'membership');
-function changedOptionalFields(base, next) {
+// A branch edit may reposition every sibling in its tree. Undoing only the
+// coordinates still owned by this client would mix two incompatible layouts.
+// Track the ordered hierarchy per root, independently of labels or style.
+function changedMindLayouts(before, after) {
   const changed = new Set();
+  if (before.kind !== 'mind' || after.kind !== 'mind') return changed;
+  if (before.edges.length === after.edges.length && before.edges.every((edge, i) => {
+    const next = after.edges[i];
+    return edge.source === next.source && edge.target === next.target && edge.sourceSide === next.sourceSide;
+  })) return changed;
+  function trees(doc) {
+    const { rows, incoming } = buildOutlineIndex(doc), result = new Map();
+    let branch;
+    for (const { id, depth } of rows) {
+      if (!depth) { branch = []; result.set(id, branch); }
+      else branch.push([id, depth, incoming.get(id)?.sourceSide]);
+    }
+    return result;
+  }
+  const previous = trees(before), current = trees(after);
+  for (const root of new Set([...previous.keys(), ...current.keys()])) {
+    if (JSON.stringify(previous.get(root) || []) !== JSON.stringify(current.get(root) || []))
+      changed.add(optionalFieldKey('mind', root, 'layout'));
+  }
+  return changed;
+}
+function changedOptionalFields(base, next) {
+  const changed = changedMindLayouts(base, next);
   for (const type of ['nodes', 'edges']) {
     const before = new Map(base[type].map(item => [item.id, item]));
     for (const item of next[type]) {
@@ -200,7 +227,7 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
     return result;
   }
   function noteRemoteStructure(session, before, after) {
-    const touched = new Set(), labels = new Set(), groupChanges = new Set();
+    const touched = new Set(), labels = new Set(), dependencies = changedMindLayouts(before, after);
     for (const type of ['nodes', 'edges']) {
       const previous = new Map(before[type].map(item => [item.id, item])), next = new Map(after[type].map(item => [item.id, item]));
       for (const id of new Set([...previous.keys(), ...next.keys()])) if (JSON.stringify(previous.get(id)) !== JSON.stringify(next.get(id))) {
@@ -211,10 +238,10 @@ export function createCollabClient({ fetchImpl = globalThis.fetch, getAccount = 
           const seen = new Set(); let parent = item?.parentId;
           while (parent && !seen.has(parent)) { seen.add(parent); touched.add(`nodes:${parent}`); parent = map.get(parent)?.parentId; }
         }
-        if(type==='nodes'&&previous.get(id)?.groupId!==next.get(id)?.groupId)for(const groupId of [previous.get(id)?.groupId,next.get(id)?.groupId])if(groupId)groupChanges.add(groupMembershipKey(groupId));
+        if(type==='nodes'&&previous.get(id)?.groupId!==next.get(id)?.groupId)for(const groupId of [previous.get(id)?.groupId,next.get(id)?.groupId])if(groupId)dependencies.add(groupMembershipKey(groupId));
       }
     }
-    protectHistory(session, touched, new Set(), new Set(), groupChanges);
+    protectHistory(session, touched, new Set(), new Set(), dependencies);
   }
   function drainRemote({ force = false } = {}) {
     const session = current;

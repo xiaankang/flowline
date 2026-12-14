@@ -1,10 +1,13 @@
 :root {
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", "Segoe UI", sans-serif;
-  color: #25324b; background: #f5f6fb; font-synthesis: none;
-  --accent: #5658df; --ink: #25324b; --muted: #75819a; --line: #e5e8f1;
+  color: #25324b; background: #090f28; font-synthesis: none;
+  --accent: #5658df; --ink: #25324b; --muted: #75819a; --line: #c2c7fc55;
 }
 * { box-sizing: border-box; }
-body { margin: 0; min-width: 300px; min-height: 100dvh; display: flex; flex-direction: column; }
+body {
+  margin: 0; min-width: 300px; min-height: 100dvh; display: flex; flex-direction: column;
+  background: #090f28 url("./auth-night.svg") center / 100% 100% no-repeat;
+}
 button, input { font: inherit; }
 button, a { -webkit-tap-highlight-color: transparent; }
 a { color: var(--accent); text-decoration: none; }
@@ -14,14 +17,14 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid 
 #auth-title:focus { outline: none; }
 [hidden] { display: none !important; }
 .auth-header { width: min(1184px, 100%); min-height: 88px; padding: 20px 32px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 20px; }
-.brand { display: inline-flex; align-items: center; gap: 10px; color: var(--ink); flex-shrink: 0; }
-.brand svg { width: 30px; height: 30px; color: var(--accent); }
+.brand { display: inline-flex; align-items: center; gap: 10px; color: #fff; flex-shrink: 0; }
+.brand svg { width: 30px; height: 30px; color: #acaeff; }
 .brand strong { font-size: 22px; font-weight: 700; letter-spacing: -.7px; }
 .brand strong span { margin-left: 9px; font-size: 15px; font-weight: 550; letter-spacing: .3px; }
-.back-link { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #65718a; min-height: 36px; }
+.back-link { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; color: #fff; min-height: 36px; }
 .back-link svg { width: 16px; height: 16px; }
-.back-link:hover { color: var(--accent); }
-.auth-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr); width: min(1080px, calc(100% - 64px)); margin: auto; background: #fff; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 18px 60px #343b6810; }
+.back-link:hover { color: #c7cee8; }
+.auth-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.08fr); width: min(1080px, calc(100% - 64px)); margin: auto; background: #fff; border: 1px solid var(--line); border-radius: 16px; box-shadow: 0 26px 90px #010b3155; }
 .auth-card { min-width: 0; width: 100%; max-width: 460px; margin: auto; padding: 48px; }
 .card-kicker { display: inline-block; margin-bottom: 12px; color: var(--accent); font-size: 13px; font-weight: 600; }
 h2 { font-size: 27px; line-height: 1.4; letter-spacing: -.6px; margin: 0 0 10px; font-weight: 650; overflow-wrap: anywhere; }
@@ -67,7 +70,7 @@ h2 { font-size: 27px; line-height: 1.4; letter-spacing: -.6px; margin: 0 0 10px;
 .intro-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 22px; padding: 20px 12px 0; font-size: 11px; color: #e0e0ff; }
 .intro-foot span { display: inline-flex; align-items: center; gap: 7px; }
 .intro-foot span::before { content: ''; width: 4px; height: 4px; border-radius: 50%; background: #c7c7ff; }
-.page-footer { text-align: center; color: #7c879c; font-size: 11px; line-height: 1.7; padding: 26px 20px 24px; }
+.page-footer { text-align: center; color: #c7cee8; font-size: 11px; line-height: 1.7; padding: 26px 20px 24px; }
 @media (max-width: 1040px) {
   .auth-card { padding: 36px; }
   .auth-intro { padding: 32px 25px; min-height: 560px; }
@@ -85,12 +88,13 @@ h2 { font-size: 27px; line-height: 1.4; letter-spacing: -.6px; margin: 0 0 10px;
   .page-footer { padding-block: 17px; }
 }
 @media (max-width: 760px) {
-  body { background: #fff; }
+  /* Keep the sunrise visible below the single-column form. */
+  body { background-position: 6% top; background-size: 340% 125%; }
   .auth-header { min-height: 76px; padding: 18px 24px; }
   .brand strong { font-size: 21px; }
   .brand strong span { font-size: 14px; }
   .back-link { font-size: 12px; }
-  .auth-layout { display: block; width: min(440px, 100%); margin: auto; border: 0; border-radius: 0; box-shadow: none; }
+  .auth-layout { display: block; width: min(440px, 100% - 32px); }
   .auth-card { padding: 36px 28px; }
   .field input { font-size: 16px; }
   .auth-intro { display: none; }

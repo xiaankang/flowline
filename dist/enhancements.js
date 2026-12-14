@@ -1,6 +1,7 @@
+import { reflowMindTree } from './outline-model.js';
 import { branchIndex } from './diagram-navigation-model.js';
 import { descendants, movableSelection, translatedEdges } from './graph-structure.js';
-import {createNode, createEdge, nodeMarkup, nodeTextLayout, edgeGeometry, isContainerShape} from './model.js';
+import {clone, createNode, createEdge, nodeMarkup, nodeTextLayout, edgeGeometry, isContainerShape} from './model.js';
 import {alignNodes, connectedNodePlacement, oppositeSide} from './interactions.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}[c]));
@@ -24,6 +25,10 @@ export function appendConnectedNode(doc, nodeId, side, shape, connectionDefaults
   const node=createNode(kind,position.x,position.y,{...Object.fromEntries(STYLE_KEYS.map(key=>[key,source[key]])),...size,label:''});
   const edge=createEdge(nodeId,node.id,{route:doc.kind==='mind'?'curve':'orthogonal',...connectionDefaults,sourceSide:side,targetSide:oppositeSide(side)});
   doc.nodes.push(node);doc.edges.push(edge);
+  if(doc.kind==='mind'&&(side==='left'||side==='right')){
+    const incoming=doc.edges.find(e=>e.target===nodeId);
+    if(!incoming||incoming.sourceSide===side)reflowMindTree(doc,nodeId);
+  }
   return node;
 }
 
@@ -40,7 +45,7 @@ export function reorderSelection(doc, ids, mode) {
   return before!==doc.nodes.map(node=>node.id).join('\n');
 }
 
-export function installEnhancements({canvas, getDoc, commit, toast, actions, copySelection, pasteSelection, getStructureState=()=>({}), icon}) {
+export function installEnhancements({canvas, getDoc, getRoom=()=>null, applyRoomMindChange, commit, toast, actions, copySelection, pasteSelection, getStructureState=()=>({}), icon}) {
   let menu = null, editor = null;
   let preferences = {hoverConnect:true, smartGuides:true, grid:true};
   try { const saved = JSON.parse(localStorage.getItem(PREF_KEY)); for (const key of Object.keys(preferences)) if(typeof saved?.[key] === 'boolean') preferences[key] = saved[key]; } catch { /* Defaults are safe when settings are unavailable. */ }
@@ -133,9 +138,23 @@ export function installEnhancements({canvas, getDoc, commit, toast, actions, cop
   function createNext(nodeId,side,shape){
     if(canvas.readOnly)return false;
     finishEdit(true);canvas.suspendInteractions();
-    const node=appendConnectedNode(getDoc(),nodeId,side,shape,canvas.getConnectionDefaults?.());
+    const doc=getDoc(),sharedMind=doc.kind==='mind'&&getRoom();
+    const target=sharedMind?clone(doc):doc;
+    const node=appendConnectedNode(target,nodeId,side,shape,canvas.getConnectionDefaults?.());
     if(!node)return false;
-    closeMenus();canvas.setSelection([node.id]);commit();
+    closeMenus();
+    if(sharedMind){
+      return applyRoomMindChange(target,clone(doc)).then(applied=>{
+        if(!applied||canvas.readOnly)return false;
+        const saved=getDoc().nodes.find(n=>n.id===node.id);
+        if(!saved)return false;
+        canvas.setSelection([node.id]);return editNext(saved);
+      });
+    }
+    canvas.setSelection([node.id]);commit();
+    return editNext(node);
+  }
+  function editNext(node){
     const {x,y,zoom}=canvas.getViewport(), rect=canvas.container.getBoundingClientRect();
     if(node.x*zoom+x<10||node.y*zoom+y<60||(node.x+node.w)*zoom+x>rect.width-10||(node.y+node.h)*zoom+y>rect.height-60)canvas.fit();
     edit({type:'node',id:node.id});return true;
