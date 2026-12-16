@@ -22,8 +22,8 @@ import { installAccountUI } from './account-ui.js';
 import { installModelSettingsUI } from './model-settings-ui.js';
 import { createCollabClient } from './collab-client.js';
 import { installCollabUI } from './collab-ui.js';
-import { planBackupRestore } from './backup-selection.js';
-import { mountBackupSelection, mountConflictReview } from './restore-ui.js';
+import { planBackupRestore, createRestoreLog } from './backup-selection.js';
+import { mountBackupSelection, mountRestoreResults, mountConflictReview } from './restore-ui.js';
 import { singleChangedDocument } from './conflict-copy.js';
 import { installDashboardUI } from './dashboard-ui.js';
 import { createLibraryClient } from './library-client.js';
@@ -46,6 +46,7 @@ let acceptedRoute = location.pathname + location.search + location.hash, dashboa
 let activeRoom = null, roomOpening = null, roomBaseline = null, privateDocId = null, collab, collabUI, roomRecovery = null, lostRoomRecovery = null, expiredAccountRecovery = null, receivingRoom = false;
 let cloudLocalError=null;
 let account = null, workspaceMode = 'local', cloudTemplates = [], accountUI, workspaceLocked = true, identityTask = null, identityOptions = null;
+const restoreLog = createRestoreLog();
 const cloud = createCloudWorkspace({
   draftStore:createPersistentDraftStore(),
   onRemoteDocuments(editedId, updates) {
@@ -59,6 +60,14 @@ const cloud = createCloudWorkspace({
   onStatus(state, message, detail) {
     if(workspaceMode!=='cloud'||activeRoom)return;
     renderCloudSaveStatus(state,message,detail);accountUI?.update();
+    if (state === 'saved' && !workspaceLocked && restoreLog.pending(dashboardScope())) {
+      // A previously interrupted restore may just have been confirmed by retry.
+      const scope = dashboardScope();
+      queueMicrotask(() => {
+        if (scope !== dashboardScope() || workspaceLocked || activeRoom || cloud.hasPending()) return;
+        if (restoreLog.confirm(scope, {documents, templates:cloudTemplates}) && homeVisible) dashboardUI?.render();
+      });
+    }
   },
   onIdentityLost(error,recovery) {
     if(recovery?.hasPending&&recovery.subject===account?.subject)expiredAccountRecovery={subject:recovery.subject,workspace:clone(recovery.workspace),diagram:null,downloaded:false};
@@ -631,8 +640,40 @@ $('.brand').addEventListener('click',e=>{e.preventDefault();showDashboard();});
 // Work management is account-scoped metadata. Diagram history and collaboration
 // permissions remain in their existing stores.
 function dashboardScope() {return `${workspaceMode}:${account?.subject || 'browser-local'}`;}
+function currentRestoration() {
+  if (workspaceLocked || activeRoom) return null;
+  let templates = cloudTemplates;
+  if (workspaceMode === 'local') {
+    try { templates = createTemplateStore(localStorage).list(); }
+    catch { templates = []; }
+  }
+  const scope = dashboardScope(), workspace = {documents, templates};
+  if (workspaceMode === 'cloud' && restoreLog.pending(scope) &&
+      cloud.getSaveState().state === 'saved' && !cloud.hasPending() && !cloudLocalError) {
+    restoreLog.confirm(scope, workspace);
+  }
+  return restoreLog.current(scope, workspace);
+}
+function showRestoreResults() {
+  const scope = dashboardScope(), result = currentRestoration();
+  if (!result) return toast('本次恢复的副本已不在当前空间，请刷新作品列表');
+  mountRestoreResults(result, {showModal, modalHeader, async open(id, template) {
+    try {
+      assertDashboardScope(scope);
+      const latest = currentRestoration();
+      const item = latest?.[template ? 'templates' : 'documents'].find(entry => entry.id === id);
+      if (!item) throw new Error('这份副本已不在当前空间，请刷新作品列表');
+      if (template) {
+        newCollectionTarget = null;
+        await createDashboardDocument({...item.diagram, name:item.name});
+      } else await switchDoc(id);
+    } catch (error) { if (scope === dashboardScope()) toast(error.message); }
+  }});
+}
 function dashboardState() {
-  return {...dashboardData,scope:dashboardScope(),mode:workspaceMode,accountName:account?.displayName || account?.name || '',accountState:account,documents, currentId:documents.some(item=>item.id===doc.id)?doc.id:currentId,
+  const restored = currentRestoration();
+  return {...dashboardData, restored, error: dashboardData.error || (restoreLog.pending(dashboardScope()) ? dashboardData.restoreError : ''),
+    scope:dashboardScope(),mode:workspaceMode,accountName:account?.displayName || account?.name || '',accountState:account,documents, currentId:documents.some(item=>item.id===doc.id)?doc.id:currentId,
     notice:workspaceMode==='cloud'&&(cloud.hasPending()||cloudLocalError)?'有修改尚未保存。可在账号菜单查看保存状态、重试或下载备份。':storageBlocked?'另一窗口已修改本地作品或存储不可用。请先从账号菜单下载备份，再刷新页面。':dashboardData.notice};
 }
 function setHomeChrome(value) {
@@ -809,6 +850,7 @@ async function handleDashboardError(error) {
 function installDashboard() {
   dashboardLibrary=createLibraryClient({getContext:()=>({scope:dashboardScope(),mode:workspaceMode,subject:account?.subject})});
   dashboardUI=installDashboardUI({root:$('#dashboard'),getState:dashboardState,preview,
+    onRestoreResults:showRestoreResults, onDismissRestore:()=>restoreLog.dismiss(dashboardScope()),
     onImport:chooseImportFile,onRefresh:refreshDashboard,onError:handleDashboardError,onAccount:()=>accountUI.show(),
     onOpen:async(item)=>{const scope=dashboardScope();if(workspaceLocked)throw new Error('正在确认账号');if(item.kind==='collab')return openRoom(item.id);if(!documents.some(d=>d.id===item.id))throw new Error('作品已不存在，请刷新列表');assertDashboardScope(scope);await switchDoc(item.id);return true;},
     onCreate:async(kind)=>{
@@ -1038,6 +1080,7 @@ function importLocalWorkspace() {
 function importWorkspaceBackup(value) {
   const existingTemplates=workspaceMode==='cloud'?cloudTemplates:createTemplateStore(localStorage).list();
   const plan=planBackupRestore(value,{...workspaceSnapshot(),templates:existingTemplates});
+  const scope = dashboardScope();
   const mode=workspaceMode, subject=account?.subject, sourceSnapshot=JSON.stringify(workspaceSnapshot());
   const originalLocal=mode==='local'?{workspace:localStorage.getItem(KEY),templates:localStorage.getItem(TEMPLATE_KEY)}:null;
   const {button,busy}=mountBackupSelection(plan,{showModal,modalHeader});
@@ -1053,6 +1096,7 @@ function importWorkspaceBackup(value) {
         const error=cloud.getError();if(error)throw new Error(error.message);
         const previous=documents, staged=[...documents,...copies], clean=!cloudLocalError&&!cloud.hasPending();
         cloud.enqueue(candidate);documents=staged;cloudTemplates=nextTemplates;
+        restoreLog.stage(scope, copies, templates); dashboardData.restoreError = '';
         const stagedSnapshot=clean&&JSON.stringify(workspaceSnapshot());
         try{await cloud.flush();}
         catch(error){
@@ -1062,6 +1106,7 @@ function importWorkspaceBackup(value) {
             documents===staged&&cloudTemplates===nextTemplates&&cloud.getError()?.discardable&&
             !cloudLocalError&&!enhancedUI?.hasPendingText?.()&&!outlineUI?.hasPending()&&
             JSON.stringify(workspaceSnapshot())===stagedSnapshot){
+            restoreLog.cancel(scope);
             cloud.discardRejected();documents=previous;cloudTemplates=existingTemplates;
           }
           throw error;
@@ -1073,19 +1118,27 @@ function importWorkspaceBackup(value) {
         try{localStorage.setItem(KEY,JSON.stringify(candidate));localStorage.setItem(TEMPLATE_KEY,JSON.stringify({version:1,templates:nextTemplates}));}
         catch(error){try{oldDocs===null?localStorage.removeItem(KEY):localStorage.setItem(KEY,oldDocs);oldTemplates===null?localStorage.removeItem(TEMPLATE_KEY):localStorage.setItem(TEMPLATE_KEY,oldTemplates);}catch{}throw error;}
         documents=[...documents,...copies];
+        restoreLog.stage(scope, copies, templates);
       }
       if(mode!==workspaceMode||subject!==account?.subject)return;
+      restoreLog.confirm(scope, candidate);
       if(button.isConnected)closeModal();
       if(homeVisible&&!workspaceLocked){
         dashboardUI.hide();dashboardUI.show('private');await refreshDashboard({readDocuments:false});
       }
-      if(subject===account?.subject)toast('备份已恢复为独立副本');
+      if (!homeVisible && scope === dashboardScope() && !workspaceLocked && !activeRoom && !$('#modal').open) {
+        toast('备份已恢复为独立副本');
+        const link = document.createElement('button');
+        link.type = 'button'; link.className = 'restore-link'; link.textContent = '查看清单';
+        link.onclick = () => { if (scope === dashboardScope()) showRestoreResults(); };
+        $('#toast').append(link);
+      }
     }catch(error){
       if(mode!==workspaceMode||subject!==account?.subject)return;
       if(homeVisible&&!workspaceLocked&&mode==='cloud'&&cloud.hasPending()&&cloud.getError()){
         if(button.isConnected)closeModal();
         if(cloud.getSaveState().conflict){showCloudConflict();return;}
-        dashboardData.error='恢复尚未确认，请刷新作品列表重试。'+error.message;dashboardUI.render();return;
+        dashboardData.restoreError='恢复尚未确认，请刷新作品列表重试。'+error.message;dashboardUI.render();return;
       }
       toast(error.message);busy(false);
     }

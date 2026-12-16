@@ -1,5 +1,25 @@
 # 更新记录
 
+## 1.7.0 — 大图编辑提速、增量保存与恢复清单（2026-12-16）
+
+- 大型私人图改字、移动图形时，满足条件的保存只上传有变化的图形和连线。新增、删除或调整顺序等操作仍按整张图保存。兼容旧版服务端。
+- 上传中断后，若这次修改没有变化，会按原版本重试小幅改动。服务端已确认的同一请求可直接返回原结果。如有其他修改，会重新核对版本，保留冲突处理入口。
+- 拖动或用方向键微调流程图时，复用未变化的画布元素，并更新相连路径、自动绕线、跨线桥和标签。按 Esc 可取消拖动，松手后可一次撤销整组位移。
+- 从空间备份恢复后，在工作台点击「查看清单」即可按名称查找副本、打开作品或用模板新建。只有一份作品时还可直接「打开副本」。关闭提示会保留作品和模板。
+- 修复无效保存请求被误报为存储故障的问题。无新增依赖、数据库迁移或文件格式变化。
+
+### 选择下载文件
+
+| 使用环境 | 在 Assets 中选择 |
+| --- | --- |
+| Windows x64 | `Flowline-1.7.0-Windows-x64-Setup.exe` |
+| Mac，Apple 芯片 | `Flowline-1.7.0-macOS-arm64.dmg` |
+| Mac，Intel 处理器 | `Flowline-1.7.0-macOS-x64.dmg` |
+| Docker，Intel / AMD | `flowline-v1.7.0-linux-amd64.tar.gz` |
+| Docker，ARM64 | `flowline-v1.7.0-linux-arm64.tar.gz` |
+
+请配合同名 `.sha256` 文件校验。Windows 包未签名，两种 macOS 包均未公证。升级前先确认保存并备份。桌面版完全退出后再安装，Docker 版在新目录执行 `sh flowline.sh upgrade` 并刷新所有编辑页。详见[桌面版说明](https://github.com/xiaankang/flowline/blob/v1.7.0/desktop/README.md)和[安装升级说明](https://github.com/xiaankang/flowline/blob/v1.7.0/docs/INSTALLATION.md)。
+
 ## 1.6.0 — 工作台导入、选择性恢复与冲突另存（2026-12-16）
 
 - 在空工作台或「新建作品 → 导入文件」直接打开 JSON、可编辑 PNG、Markdown / TXT 和 draw.io 文件，无需预先创建空画布。

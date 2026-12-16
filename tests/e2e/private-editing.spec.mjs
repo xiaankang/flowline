@@ -1,3 +1,4 @@
+import { createDiagram, createNode } from '../../dist/model.js';
 import { test, expect, register, create, node, edit, addRectangle, saved, workspace } from './fixtures.mjs';
 
 const guardsExit = page => page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
@@ -129,4 +130,38 @@ test('background lock commits the title and inspector field before making contro
   const file = (await workspace(page)).documents[0];
   expect(file.name).toBe('切换后标题');
   expect(file.nodes[0].label).toBe('切换后文字');
+});
+
+test('较大作品改字后保存回复丢失，重试只确认原修改且保留一份历史', async ({page})=>{
+  await register(page);
+  const doc=createDiagram('blank');
+  for(let i=0;i<90;i++)doc.nodes.push(createNode('rect',i%10*210,Math.floor(i/10)*95,{label:'任务'+i}));
+  const file={name:'项目计划.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(doc))};
+  const [pick]=await Promise.all([page.waitForEvent('filechooser'),page.locator('.dash-empty [data-dash-action=import]').click()]);
+  await pick.setFiles(file);
+  await expect(node(page,'任务0')).toBeVisible();await saved(page);
+  const {subject}=await (await page.request.get('/api/account')).json();
+  const headers={'X-Flowline-Workspace-Owner':subject};
+  const history=async()=> (await (await page.request.get('/api/workspace/history/'+(await workspace(page)).currentId,{headers})).json()).versions;
+  const before=await history(),requests=[];
+  await page.route('**/api/workspace',async route=>{
+    const request=route.request();
+    requests.push({method:request.method(),payload:request.postDataJSON(),bytes:request.postDataBuffer()?.length});
+    if(requests.length===1&&request.method()==='PATCH'){
+      const response=await route.fetch();expect(response.status()).toBe(200);
+      await route.abort('failed');
+    }else await route.continue();
+  });
+  await edit(page,node(page,'任务0'),'已确认');
+  await expect(page.locator('#save-status')).toHaveText('保存失败');
+  await saved(page);
+  expect(requests.map(r=>r.method)).toEqual(['PATCH','PATCH']);
+  expect(requests[0].bytes).toBeLessThan(1200);
+  expect(requests[0].payload.changes.documentDelta.nodes).toHaveLength(1);
+  expect(requests[0].payload.changes.documentDelta.nodes[0].label).toBe('已确认');
+  expect(requests[1].payload).toEqual(requests[0].payload);
+  await page.unroute('**/api/workspace');
+  expect(await history()).toHaveLength(before.length+1);
+  await page.reload();await expect(node(page,'已确认')).toBeVisible();
+  expect((await workspace(page)).documents[0].nodes[1].label).toBe('任务1');
 });

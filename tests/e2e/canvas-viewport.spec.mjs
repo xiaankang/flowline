@@ -1,4 +1,4 @@
-import { createDiagram, createNode, createEdge, edgeGeometry } from '../../dist/model.js';
+import { createDiagram, createNode, createEdge, edgeGeometry, edgeGeometries } from '../../dist/model.js';
 import { test, expect, register, create, saved, node, addRectangle, workspace } from './fixtures.mjs';
 
 const canvas = page => page.locator('#canvas svg.diagram-canvas');
@@ -162,4 +162,112 @@ test('方向键只更新所选图形与相关连线，命中区、文字、缩�
   await page.locator('[data-action=redo]').click();await saved(page);
   await page.reload();await expect(target).toHaveAttribute('transform','translate(276,75)');
   expect((await read()).nodes).toEqual(savedDiagram.nodes);
+});
+
+test('移动障碍物、跨线桥和嵌套图形时保留画布，路径、命中区与完整重绘一致', async ({page}) => {
+  await register(page);
+  const doc = createDiagram('blank');
+  doc.nodes = [['l',0,100],['r',500,100],['block',180,131],['u',330,0],['d',330,280]]
+    .map(([id,x,y]) => createNode('rect',x,y,{id,w:90,h:50,label:id}));
+  doc.nodes.push(createNode('container',640,10,{id:'box',w:280,h:300,label:'容器'}),
+    createNode('rect',680,75,{id:'child',parentId:'box',label:'子项',groupId:'g'}),
+    createNode('rect',680,195,{id:'end',parentId:'box',label:'终点',groupId:'g'}));
+  doc.edges = [
+    createEdge('l','r',{id:'across',autoRoute:true,lineJump:true,sourceSide:'right',targetSide:'left',label:'经过',labelOffsetY:-15}),
+    createEdge('u','d',{id:'vertical',route:'straight',label:'纵向'}),
+    createEdge('child','end',{id:'inside',waypoints:[{x:771,y:160}],label:'步骤'}),
+  ];
+  await page.locator('#import-file').setInputFiles({name:'复杂连线.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(doc))});
+  await expect(node(page,'block')).toBeVisible(); await saved(page);
+  const line = canvas(page).locator('[data-edge-id=across] [data-edge-line]');
+  const initial = await line.getAttribute('d'); expect(initial).toContain(' Q ');
+  async function check() {
+    await saved(page);
+    const current=(await workspace(page)).documents[0];
+    for (const geometry of edgeGeometries(current)) {
+      const item=canvas(page).locator(`.canvas-edge[data-edge-id="${geometry.edge.id}"]`);
+      await expect(item.locator('[data-edge-line]')).toHaveAttribute('d',geometry.d);
+      await expect(item.locator('[data-hit-width]')).toHaveAttribute('d',geometry.d);
+      await expect(item.locator('[data-edge-label]')).toHaveAttribute('transform',`translate(${geometry.labelX},${geometry.labelY})`);
+    }
+    return current;
+  }
+  async function move(target, keys) {
+    await target.click();await page.mouse.move(5,5);
+    const untouched=await node(page,'l').elementHandle();
+    await page.keyboard.press(keys);
+    expect(await untouched.evaluate(el=>el.isConnected)).toBe(true);
+    return check();
+  }
+  await move(node(page,'block'),'Shift+ArrowUp');
+  expect(await line.getAttribute('d')).not.toBe(initial);
+  await page.keyboard.press('Shift+ArrowDown');await check();
+  await expect(line).toHaveAttribute('d',initial);
+  await move(node(page,'d'),'ArrowRight');
+  expect(await line.getAttribute('d')).not.toContain(' Q ');
+  await move(canvas(page).locator('[data-container-hit=title]'),'Shift+ArrowDown');
+  await expect(canvas(page).locator('.canvas-container-controls')).toHaveAttribute('transform','translate(640,20)');
+  await expect(node(page,'子项')).toHaveAttribute('transform','translate(680,85)');
+  const after = await move(node(page,'子项'),'ArrowRight');
+  await expect(node(page,'终点')).toHaveAttribute('transform','translate(681,205)');
+  expect(after.edges[2].waypoints).toEqual([{x:772,y:170}]);
+  await page.locator('[data-action=undo]').click();
+  expect((await check()).edges[2].waypoints).toEqual([{x:771,y:170}]);
+  await page.locator('[data-action=redo]').click();await saved(page);
+  await page.reload();await expect(node(page,'终点')).toBeVisible();
+  expect((await check()).nodes).toEqual(after.nodes);
+});
+
+test('拖动分组时复用画布，参考线、内部折点与取消后的保存状态一致', async ({page})=>{
+  await register(page);
+  const doc=createDiagram('blank');
+  doc.nodes=[createNode('rect',0,0,{id:'a',groupId:'g',label:'申请'}),
+    createNode('rect',0,200,{id:'b',groupId:'g',label:'审核'}),
+    createNode('rect',400,0,{id:'c',label:'出单'})];
+  doc.edges=[createEdge('a','b',{id:'manual',waypoints:[{x:150,y:145}],label:'流转'}),
+    createEdge('a','c',{id:'auto',sourceSide:'right',targetSide:'left',autoRoute:true,lineJump:true,label:'直达'})];
+  await page.locator('#import-file').setInputFiles({name:'审批.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(doc))});
+  const from=node(page,'申请'), end=node(page,'出单');
+  await expect(from).toBeVisible();await saved(page);
+  const before=await workspace(page), original=before.documents[0];
+  const start=await center(from.locator('text')), guide=canvas(page).locator('[data-smart-guide]');
+  const drag=async()=>{
+    await page.mouse.move(start.x,start.y);await page.mouse.down();
+    const keep=await end.elementHandle();
+    await page.mouse.move(start.x+50,start.y+1,{steps:5});
+    expect(await keep.evaluate(item=>item.isConnected)).toBe(true);
+    // A horizontal SVG line has zero bounding-box height even with a visible stroke.
+    const alignment = await guide.first().evaluate(line => ({
+      y:line.y1.baseVal.value, horizontal:line.y1.baseVal.value===line.y2.baseVal.value,
+      length:line.getTotalLength(), stroke:getComputedStyle(line).stroke,
+    }));
+    expect(alignment).toMatchObject({y:0,horizontal:true});
+    expect(alignment.length).toBeGreaterThan(400);
+    expect(alignment.stroke).not.toBe('none');
+    await expect(canvas(page).getByText('已对齐',{exact:true})).toBeVisible();
+    await expect(from).not.toHaveAttribute('transform','translate(0,0)');
+    const tx=await from.evaluate(el=>el.transform.baseVal.getItem(0).matrix.e);
+    const tmp=structuredClone(original);
+    tmp.nodes[0].x+=tx;tmp.nodes[1].x+=tx;tmp.edges[0].waypoints[0].x+=tx;
+    for(const g of edgeGeometries(tmp)){
+      const group=canvas(page).locator(`.canvas-edge[data-edge-id="${g.edge.id}"]`);
+      await expect(group.locator('[data-edge-line]')).toHaveAttribute('d',g.d);
+      await expect(group.locator('[data-hit-width]')).toHaveAttribute('d',g.d);
+      await expect(group.locator('[data-edge-label]')).toHaveAttribute('transform',`translate(${g.labelX},${g.labelY})`);
+    }
+    return tx;
+  };
+  await drag();
+  expect(await workspace(page)).toEqual(before);
+  await page.keyboard.press('Escape'); await page.mouse.up();
+  await expect(guide).toHaveCount(0);
+  await expect(from).toHaveAttribute('transform','translate(0,0)');
+  expect(await workspace(page)).toEqual(before);
+  const tx=await drag();await page.mouse.up();await saved(page);
+  await expect(guide).toHaveCount(0);
+  const after=(await workspace(page)).documents[0];
+  expect(after.nodes.map(n=>n.x)).toEqual([tx,tx,400]);
+  expect(after.edges[0].waypoints[0].x).toBe(150+tx);
+  await page.locator('[data-action=undo]').click();await saved(page);
+  expect((await workspace(page)).documents[0].edges).toEqual(original.edges);
 });

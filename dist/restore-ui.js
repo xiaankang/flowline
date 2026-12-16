@@ -18,6 +18,42 @@ function details(doc) {
   return `${doc.kind === 'mind' ? '思维导图' : '流程图'} · ${doc.nodes.length} 个图形 · ${doc.edges.length} 条连线`;
 }
 
+function bindRestorePreview(rows) {
+  const root = document.querySelector('#modal-content');
+  const get = selector => root.querySelector(selector);
+  const items = [...root.querySelectorAll('.restore-row')];
+  let active = null;
+  function preview(index) {
+    if (active !== null) items[active].querySelector('button').setAttribute('aria-pressed','false');
+    active = index;
+    const row = rows[index], doc = row?.template ? row.copy.diagram : row?.copy;
+    if (row) items[index].querySelector('button').setAttribute('aria-pressed','true');
+    get('figcaption strong').textContent = row?.copy.name || '';
+    get('figcaption span').textContent = doc ? details(doc) : '';
+    drawPreview(get('.restore-image'), doc);
+  }
+  function filter(predicate) {
+    items.forEach((item, i) => { item.hidden = !predicate(rows[i]); });
+    const first = items.findIndex(item => !item.hidden);
+    get('.restore-empty').hidden = first >= 0;
+    get('.restore-empty').textContent = rows.length ? '没有匹配的内容' : '备份中没有作品或模板';
+    if (active === null || items[active].hidden) {
+      const selected = items.findIndex((item,i) => !item.hidden && rows[i].selected);
+      preview(selected >= 0 ? selected : first >= 0 ? first : null);
+    }
+    const matched = items.filter(item => !item.hidden);
+    get('#restore-matches').textContent = `${matched.length} 项`;
+    const list = get('.restore-list');
+    if (active === null) list.scrollTop = 0;
+    else {
+      const item = items[active].getBoundingClientRect(), box = list.getBoundingClientRect();
+      if (item.top < box.top || item.bottom > box.bottom) list.scrollTop += item.top - box.top;
+    }
+  }
+  items.forEach((item,i) => { item.querySelector('button').onclick = () => preview(i); });
+  return {root, get, items, preview, filter, current: () => rows[active]};
+}
+
 export function mountBackupSelection(plan, { showModal, modalHeader }) {
   const {rows} = plan;
   const skipped = rows.filter(row => row.identical).length;
@@ -50,24 +86,12 @@ export function mountBackupSelection(plan, { showModal, modalHeader }) {
       <button class="button" data-action="close-modal">取消</button>
       <button class="button primary" id="confirm-backup-import">确认导入备份</button>
     </div>`);
-  const root = document.querySelector('#modal-content');
-  const get = selector => root.querySelector(selector);
+  const {root, get, items, preview, filter:filterList, current} = bindRestorePreview(rows);
   const confirm = get('#confirm-backup-import'), search = get('#restore-search');
-  const items = [...root.querySelectorAll('.restore-row')];
-  let active = null, pending = false;
-  function preview(index) {
-    if (active !== null) items[active].querySelector('button').setAttribute('aria-pressed','false');
-    active = index;
-    const row = rows[index], doc = row?.template ? row.copy.diagram : row?.copy;
-    if (row) items[index].querySelector('button').setAttribute('aria-pressed','true');
-    get('figcaption strong').textContent = row?.copy.name || '';
-    get('figcaption span').textContent = doc ? details(doc) : '';
-    drawPreview(get('.restore-image'), doc);
-  }
+  let pending = false;
   function update() {
     const info = plan.estimate(), count = info.documents + info.templates;
     const matched = items.filter(item => !item.hidden);
-    get('#restore-matches').textContent = `${matched.length} 项`;
     get('#restore-all').disabled = pending || !matched.some(item => !item.querySelector('input').checked);
     get('#restore-none').disabled = pending || !matched.some(item => item.querySelector('input').checked);
     get('.restore-count strong').textContent = `已选 ${info.documents} 份作品 · ${info.templates} 个模板`;
@@ -78,14 +102,7 @@ export function mountBackupSelection(plan, { showModal, modalHeader }) {
   }
   function filter() {
     const query = search.value.trim().toLowerCase();
-    items.forEach((item,i) => { item.hidden = !rows[i].copy.name.toLowerCase().includes(query); });
-    const first = items.findIndex(item => !item.hidden);
-    get('.restore-empty').hidden = first >= 0;
-    get('.restore-empty').textContent = rows.length ? '没有匹配的内容' : '备份中没有作品或模板';
-    if (active === null || items[active].hidden) {
-      const selected = items.findIndex((item,i) => !item.hidden && rows[i].selected);
-      preview(selected >= 0 ? selected : first >= 0 ? first : null);
-    }
+    filterList(row => row.copy.name.toLowerCase().includes(query));
     update();
   }
   function select(checked) {
@@ -97,10 +114,9 @@ export function mountBackupSelection(plan, { showModal, modalHeader }) {
   items.forEach((item,i) => {
     item.querySelector('input').onchange = event => {
       rows[i].selected = event.target.checked;
-      if (active !== i) preview(i);
+      if (current() !== rows[i]) preview(i);
       update();
     };
-    item.querySelector('button').onclick = () => preview(i);
   });
   search.oninput = filter;
   get('#restore-all').onclick = () => select(true);
@@ -112,6 +128,62 @@ export function mountBackupSelection(plan, { showModal, modalHeader }) {
     for (const control of root.querySelectorAll('input,button')) control.disabled = pending;
     update();
   }};
+}
+
+export function mountRestoreResults(result, {showModal, modalHeader, open}) {
+  const rows = [...result.documents.map(copy => ({copy, template:false})),
+    ...result.templates.map(copy => ({copy, template:true}))];
+  showModal(modalHeader('本次恢复', '只显示最近恢复的副本，原件已保留。') + `
+    <div class="restore-panel restore-results">
+      <section class="restore-choices" aria-label="恢复结果">
+        <input type="search" id="restore-search" aria-label="搜索恢复结果" placeholder="搜索作品或模板">
+        <div class="restore-tools"><span id="restore-matches" role="status"></span>
+          <select aria-label="筛选恢复类型"><option value="all">全部类型</option>
+            <option value="document">作品</option><option value="template">个人模板</option></select>
+        </div>
+        <div class="restore-list">${rows.map(({copy, template}) => {
+          const name = escape(copy.name);
+          return `<div class="restore-row">
+            <button type="button" aria-pressed="false">
+              <strong title="${name}">${name}</strong>
+              <small>${template ? '个人模板' : '作品'} · ${copy.kind === 'mind' ? '思维导图' : '流程图'}</small>
+            </button></div>`;
+        }).join('')}<p class="restore-empty" hidden></p></div>
+      </section>
+      <figure class="restore-figure"><div class="restore-image"></div>
+        <figcaption><strong></strong><span></span></figcaption>
+      </figure>
+    </div>
+    <div class="modal-footer restore-footer">
+      <button class="button" data-action="close-modal">完成</button>
+      <button class="button primary" id="open-restored">打开作品</button>
+    </div>`);
+  const {get, items, current, filter} = bindRestorePreview(rows);
+  const action = get('#open-restored'), search = get('#restore-search'), kind = get('select');
+  let opening = false;
+  function update() {
+    const row = current();
+    action.disabled = opening || !row;
+    action.textContent = row?.template ? '使用此模板新建' : '打开作品';
+  }
+  function applyFilter() {
+    const query = search.value.trim().toLowerCase();
+    filter(row => (kind.value === 'all' || row.template === (kind.value === 'template')) &&
+      row.copy.name.toLowerCase().includes(query));
+    update();
+  }
+  for (const item of items) item.querySelector('button').addEventListener('click', update);
+  search.oninput = kind.onchange = applyFilter;
+  action.onclick = async () => {
+    const row = current();
+    if (!row || action.disabled) return;
+    opening = true;
+    action.disabled = true;
+    try { await open(row.copy.id, row.template); }
+    finally { opening = false; if (action.isConnected) update(); }
+  };
+  applyFilter();
+  search.focus();
 }
 
 export function mountConflictReview({overlay,single,changes,one,backup,useRemote,remoteLabel,active,preview,save}) {

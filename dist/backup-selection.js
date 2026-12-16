@@ -61,3 +61,63 @@ export function planBackupRestore(input, current) {
   }
   return { rows, estimate, prepare };
 }
+
+// This is a tab-local shortcut, never a source of work or confirmation.
+// Only opaque copy IDs are retained. Titles and previews always come from
+// the active account's current workspace, including any subsequent renames.
+export function createRestoreLog(storage = () => sessionStorage) {
+  let key, record;
+  function valid(batch) {
+    const ids = (list, limit) => Array.isArray(list) && list.length <= limit &&
+      list.every(id => typeof id === 'string' && id.length > 0 && id.length <= 128) && new Set(list).size === list.length;
+    return ids(batch?.documents, 200) && ids(batch?.templates, 30) &&
+      batch.documents.length + batch.templates.length > 0;
+  }
+  function read(scope) {
+    const next = 'flowline.restore.v1.' + scope;
+    if (key !== next) {
+      key = next;
+      record = {};
+      try {
+        const data = JSON.parse(storage().getItem(key));
+        if (valid(data?.last)) record.last = data.last;
+        if (valid(data?.pending)) record.pending = data.pending;
+      } catch { /* Keep this page usable with blocked or corrupt storage. */ }
+    }
+    return record;
+  }
+  function persist() {
+    try {
+      if (record.last || record.pending) storage().setItem(key, JSON.stringify(record));
+      else storage().removeItem(key);
+    } catch { /* The in-memory shortcut still works until navigation. */ }
+  }
+  const only = (items, ids) => {
+    const selected = new Set(ids);
+    return items.filter(item => selected.has(item.id));
+  };
+  return {
+    stage(scope, copies, templates) {
+      read(scope).pending = { documents: copies.map(item => item.id), templates: templates.map(item => item.id) };
+      persist();
+    },
+    pending(scope) { return Boolean(read(scope).pending); },
+    confirm(scope, {documents, templates}) {
+      const {pending} = read(scope);
+      if (!pending || only(documents, pending.documents).length !== pending.documents.length ||
+          only(templates, pending.templates).length !== pending.templates.length) return false;
+      record.last = pending;
+      delete record.pending;
+      persist();
+      return true;
+    },
+    cancel(scope) { delete read(scope).pending; persist(); },
+    current(scope, {documents, templates}) {
+      const {last} = read(scope);
+      if (!last) return null;
+      const result = { documents: only(documents, last.documents), templates: only(templates, last.templates) };
+      return result.documents.length || result.templates.length ? result : null;
+    },
+    dismiss(scope) { delete read(scope).last; persist(); },
+  };
+}

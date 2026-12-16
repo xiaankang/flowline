@@ -1,5 +1,5 @@
 import { descendants, groupSelection, expandGroupSelection, movableSelection, reparentDropped, translatedEdges } from './graph-structure.js';
-import { SHAPES, nodeMarkup, nodeAnchor, isContainerShape, edgeGeometry, edgeGeometries, edgeAppearance, edgeMarkerMarkup, diagramBounds, createEdge, createNode } from './model.js';
+import { SHAPES, nodeMarkup, nodeAnchor, isContainerShape, edgeGeometry, edgeGeometries, movedEdgeGeometries, edgeAppearance, edgeMarkerMarkup, diagramBounds, createEdge, createNode } from './model.js';
 import { findDirectionalNeighbor, smartSnap, resizeSelectionGeometry } from './interactions.js';
 import { branchIndex, branchVisibility, revealBranches } from './diagram-navigation-model.js';
 import { dragConnectorPoint } from './connector-routing.js';
@@ -612,7 +612,8 @@ export class DiagramCanvas {
       }
       return `${opening}${markup}${controls}</g>`;
     }).join('');
-    const selection = () => edgeControls.map(draw => draw()).join('') + this.resizeMarkup();
+    const selection = () => edgeControls.map(draw => draw()).join('') + this.resizeMarkup() +
+      (this.action?.type === 'drag' ? this.alignmentMarkup() : '');
     let overlay = '';
     const connection = this.action?.type === 'connect' ? this.action : this.pendingConnection;
     if (connection) {
@@ -625,12 +626,12 @@ export class DiagramCanvas {
       overlay += `<rect x="${Math.min(a.x, b.x)}" y="${Math.min(a.y, b.y)}" width="${Math.abs(a.x - b.x)}" height="${Math.abs(a.y - b.y)}" fill="#6366f1" fill-opacity=".07" stroke="#6366f1" stroke-width="${1 / zoom}" pointer-events="none"/>`;
     }
     overlay += this.hoverMarkup();
-    overlay += this.alignmentMarkup();
+    if (this.action?.type !== 'drag') overlay += this.alignmentMarkup();
     this.svg.innerHTML = `<style>.canvas-ports{opacity:0;pointer-events:none}.canvas-ports.ports-visible,.canvas-ports.ports-hovered{opacity:1;pointer-events:all}.canvas-port .port-glyph{transition:fill .12s}.canvas-port:hover .port-glyph{fill:#6366f1}.edge-handle .handle-glyph{stroke:#5264ed;stroke-width:1.2;pointer-events:none}.edge-handle:hover .handle-glyph{fill:#5264ed}.edge-handle:active{cursor:grabbing!important}.canvas-node:focus-visible{outline:none}.canvas-node:focus-visible [data-shape-outline]{stroke:#5264ed;stroke-width:2.5;vector-effect:non-scaling-stroke}.canvas-edge{cursor:pointer}[data-resize]{pointer-events:all}.resize-side .resize-glyph{opacity:0}.resize-side:hover .resize-glyph,.resize-side.is-active .resize-glyph{opacity:1}[data-resize]:hover .resize-glyph,[data-resize].is-active .resize-glyph{stroke:#5264ed;fill:#f2f3ff}.canvas-edge:focus-visible{outline:none}.canvas-edge:focus-visible path:first-child{stroke:#6366f1;stroke-opacity:.15}</style><defs><pattern id="${this.markerId}-grid" width="${unit}" height="${unit}" patternUnits="userSpaceOnUse" x="${x % unit}" y="${y % unit}"><circle cx="1" cy="1" r="${radius}" fill="#cdd3e0"/></pattern>${markerDefs.join('')}</defs><rect width="100%" height="100%" fill="#f8f9fc"/>${this.preferences.grid ? `<rect width="100%" height="100%" fill="url(#${this.markerId}-grid)"/>` : ''}<g data-viewport="true" transform="translate(${x},${y}) scale(${zoom})">${containers.join('')}${edges}${nodes}${containerControls.join('')}<g data-selection-layer="true">${selection()}</g>${overlay}${foldControls.join('')}</g>${!this.doc.nodes.length ? '<g pointer-events="none"><text x="50%" y="46%" text-anchor="middle" fill="#475569" font-family="system-ui, sans-serif" font-size="20" font-weight="600">从一个想法开始</text><text x="50%" y="46%" dy="35" text-anchor="middle" fill="#8190a5" font-family="system-ui, sans-serif" font-size="14">点击左侧图形，或把它拖进画布</text></g>' : ''}`;
-    this.viewLayer = overlay || this.hover || connection || (this.action && this.action.type !== 'pan') ? null : {
+    this.viewLayer = overlay || this.hover || connection || (this.action && !['pan','drag'].includes(this.action.type)) ? null : {
       scene: this.svg.querySelector('[data-viewport]'),
       grid: this.svg.querySelector('pattern'),
-      selection, zoom, nodes: new Map(view.nodes.map(node => [node.id, node]))
+      selection, zoom, geometryById, nodes: new Map(view.nodes.map(node => [node.id, node]))
     };
     this.updateCursor();
   }
@@ -720,7 +721,14 @@ export class DiagramCanvas {
       if (event.shiftKey && !toggleOnClick) this.setSelection([...this.selectedNodes,...clickedIds], [...this.selectedEdges]);
       else if (!event.shiftKey && (event.altKey || !clickedIds.every(id=>this.selectedNodes.has(id)))) this.setSelection(clickedIds);
       const moving=movableSelection(this.doc,[...this.selectedNodes]);
-      this.action = { edgeOrigins:JSON.parse(JSON.stringify(this.doc.edges)), type: moving.size ? 'drag' : 'node-click', clickedId: clickedNodeId, clickedIds, toggleOnClick, shiftClick: !!event.shiftKey, start: point, origins: this.doc.nodes.filter((n) => moving.has(n.id)).map((n) => ({ id: n.id, x: n.x, y: n.y })), moved: false };
+      const origins = this.doc.nodes.filter(node => moving.has(node.id)).map(({id,x,y}) => ({id,x,y}));
+      // Only internal manual bends translate with a group. Hold their initial
+      // coordinates for the whole gesture, including cancellation.
+      const edgeOrigins = this.doc.edges
+        .filter(edge => edge.waypoints?.length && moving.has(edge.source) && moving.has(edge.target))
+        .map(edge => ({id:edge.id, waypoints:edge.waypoints.map(point => ({...point}))}));
+      this.action = { type:moving.size ? 'drag' : 'node-click', clickedId:clickedNodeId, clickedIds,
+        toggleOnClick, shiftClick:!!event.shiftKey, start:point, origins, edgeOrigins, moving, moved:false };
     } else if (edgeElement) {
       const edgeId = edgeElement.getAttribute('data-edge-id');
       if (!this.selectedEdges.has(edgeId)) this.setSelection([], [edgeId]);
@@ -739,7 +747,9 @@ export class DiagramCanvas {
     if (!['drag', 'node-click', 'edge-click', 'edge-label', 'edge-waypoint'].includes(this.action.type)) this.lastClick = null;
     this.action.pointerId = event.pointerId;
     try { this.svg.setPointerCapture(event.pointerId); } catch { /* Pointer already released. */ }
-    if (this.action.type === 'pan') this.renderViewport(); else this.render();
+    if (this.action.type === 'pan') this.renderViewport();
+    else if (this.action.type === 'drag' && this.viewLayer?.scene?.isConnected) this.updateCursor();
+    else this.render();
   }
 
   pointerMove(event) {
@@ -782,12 +792,20 @@ export class DiagramCanvas {
         // Clamp one shared offset so a group keeps its spacing at world bounds.
         offsetX = clamp(offsetX, Math.max(...action.origins.map(n => -100000 - n.x)), Math.min(...action.origins.map(n => 100000 - n.x)));
         offsetY = clamp(offsetY, Math.max(...action.origins.map(n => -100000 - n.y)), Math.min(...action.origins.map(n => 100000 - n.y)));
+        const nodes = new Map(this.doc.nodes.map(node => [node.id, node]));
         for (const initial of action.origins) {
-          const node = this.doc.nodes.find((n) => n.id === initial.id);
+          const node = nodes.get(initial.id);
           if (node) { node.x = clamp(initial.x + offsetX, -100000, 100000); node.y = clamp(initial.y + offsetY, -100000, 100000); }
         }
+        if (action.edgeOrigins?.length) {
+          const edges = new Map(this.doc.edges.map(edge => [edge.id, edge]));
+          for (const original of action.edgeOrigins) {
+            const edge = edges.get(original.id);
+            if (edge) edge.waypoints = original.waypoints.map(p => ({x:p.x+offsetX, y:p.y+offsetY}));
+          }
+        }
+        if (action.moving && this.renderTranslation(action.moving)) return;
       }
-      if(action.moved&&action.type==='drag'&&action.edgeOrigins){const moving=new Set(action.origins.map(n=>n.id)),first=action.origins[0],current=this.doc.nodes.find(n=>n.id===first.id);const edges=JSON.parse(JSON.stringify(action.edgeOrigins));translatedEdges(edges,moving,current.x-first.x,current.y-first.y);for(const original of edges){const edge=this.doc.edges.find(e=>e.id===original.id);if(edge&&original.waypoints)edge.waypoints=original.waypoints;}}
       if(action.moved&&action.type==='edge-label'){const edge=this.doc.edges.find(e=>e.id===action.edgeId);edge.labelOffsetX=clamp((action.original.labelOffsetX||0)+dx,-100000,100000);edge.labelOffsetY=clamp((action.original.labelOffsetY||0)+dy,-100000,100000);}
       if(action.moved&&action.type==='edge-waypoint'){
         const edge=this.doc.edges.find(e=>e.id===action.edgeId);
@@ -956,44 +974,58 @@ export class DiagramCanvas {
     this.setSelection([node.id]);
     this.callbacks.onChange?.();
   }
-  // Reuse only a stable, flat flowchart scene for single-node keyboard nudges.
-  // Routing around obstacles and line jumps may change non-adjacent paths.
-  renderNudge(moving) {
+  // Drags and keyboard moves preserve element order, style, shape and selection.
+  // After a full render the cache belongs only to that scene. Never use a
+  // partially hidden view, a replaced model, or a transient pointer overlay.
+  renderTranslation(moving) {
     const layer = this.viewLayer;
-    if (!layer?.scene?.isConnected || this.doc.kind !== 'flow' || this.action || this.editingLabel ||
-        this.pendingConnection || this.hover || this.selectedEdges.size || this.selectedNodes.size !== 1 ||
-        moving.size !== 1 || this.doc.nodes.some(node => node.parentId || node.groupId || node.isGroup || isContainerShape(node.shape)) ||
-        this.doc.edges.some(edge => edge.autoRoute || edge.lineJump)) return false;
-    const [id] = moving, node = layer.nodes.get(id);
-    if (!node || !this.selectedNodes.has(id) || node !== this.doc.nodes.find(item => item.id === id)) return false;
-    if (layer.nudge?.id !== id) {
-      const group = layer.scene.querySelector('.canvas-node.is-selected');
+    if (!layer?.scene?.isConnected || this.doc.kind !== 'flow' || (this.action && this.action.type !== 'drag') || this.editingLabel ||
+        this.pendingConnection || this.hover || this.selectedEdges.size || !moving.size ||
+        layer.nodes.size !== this.doc.nodes.length || layer.geometryById?.size !== this.doc.edges.length ||
+        this.doc.nodes.some(node => layer.nodes.get(node.id) !== node) ||
+        this.doc.edges.some(edge => layer.geometryById.get(edge.id)?.edge !== edge)) return false;
+    if (!layer.translation) {
       const selection = layer.scene.querySelector('[data-selection-layer]');
-      if (!group || group.getAttribute('data-node-id') !== id || !selection) return false;
-      const connected = this.doc.edges.filter(edge => edge.source === id || edge.target === id);
-      const elements = new Map();
-      if (connected.length) for (const item of layer.scene.querySelectorAll('.canvas-edge')) {
-        elements.set(item.getAttribute('data-edge-id'),item);
+      if (!selection) return false;
+      // Container port groups live above the edges in a separate SVG group.
+      const groups = new Map(), paths = new Map();
+      for (const item of layer.scene.querySelectorAll('.canvas-node[data-node-id]')) {
+        const id = item.getAttribute('data-node-id');
+        if (!groups.has(id)) groups.set(id, []);
+        groups.get(id).push(item);
       }
-      const paths = [];
-      for (const edge of connected) {
-        const item = elements.get(edge.id);
-        const line = item?.querySelector('[data-edge-line]'), hit = item?.querySelector('[data-hit-width]');
-        const label = item?.querySelector('[data-edge-label]');
-        if (!line || !hit || !!label !== !!edge.label) return false;
-        paths.push({edge, line, hit, label});
+      for (const item of layer.scene.querySelectorAll('.canvas-edge')) paths.set(item.getAttribute('data-edge-id'), item);
+      layer.translation = { groups, selection, paths };
+    }
+    const {groups, selection, paths} = layer.translation;
+    // Read guide positions before writing SVG attributes to avoid forcing a
+    // layout between the path updates and alignment hint.
+    const controls = layer.selection();
+    for (const id of moving) {
+      const node = layer.nodes.get(id), elements = groups.get(id);
+      if (!node || !elements || elements.length !== (isContainerShape(node.shape) ? 2 : 1)) return false;
+      for (const group of elements) group.setAttribute('transform', `translate(${node.x},${node.y})`);
+    }
+    const next = movedEdgeGeometries(this.doc, layer.geometryById, layer.nodes, moving);
+    for (const geometry of next) {
+      const {edge, d, labelX, labelY} = geometry, previous = layer.geometryById.get(edge.id);
+      if (previous === geometry) continue;
+      const item = paths.get(edge.id);
+      if (!item || !d) return false;
+      if (d !== previous.d) {
+        const line = item.querySelector('[data-edge-line]'), hit = item.querySelector('[data-hit-width]');
+        if (!line || !hit) return false;
+        line.setAttribute('d', d);
+        hit.setAttribute('d', d);
       }
-      layer.nudge = {id, group, selection, paths};
+      if (edge.label && (labelX !== previous.labelX || labelY !== previous.labelY)) {
+        const label = item.querySelector('[data-edge-label]');
+        if (!label) return false;
+        label.setAttribute('transform', `translate(${labelX},${labelY})`);
+      }
+      layer.geometryById.set(edge.id, geometry);
     }
-    const {group, selection, paths} = layer.nudge;
-    group.setAttribute('transform', `translate(${node.x},${node.y})`);
-    for (const {edge,line,hit,label} of paths) {
-      const geometry = edgeGeometry(edge,this.doc.nodes,layer.nodes);
-      line.setAttribute('d',geometry.d);
-      hit.setAttribute('d',geometry.d);
-      label?.setAttribute('transform',`translate(${geometry.labelX},${geometry.labelY})`);
-    }
-    selection.innerHTML = layer.selection();
+    selection.innerHTML = controls;
     return true;
   }
 
@@ -1004,7 +1036,7 @@ export class DiagramCanvas {
     const moving=movableSelection(this.doc,[...this.selectedNodes]);if(!moving.size)return;
     dx=clamp(dx,Math.max(...this.doc.nodes.filter(n=>moving.has(n.id)).map(n=>-100000-n.x)),Math.min(...this.doc.nodes.filter(n=>moving.has(n.id)).map(n=>100000-n.x)));dy=clamp(dy,Math.max(...this.doc.nodes.filter(n=>moving.has(n.id)).map(n=>-100000-n.y)),Math.min(...this.doc.nodes.filter(n=>moving.has(n.id)).map(n=>100000-n.y)));
     for(const node of this.doc.nodes)if(moving.has(node.id)){node.x+=dx;node.y+=dy;}translatedEdges(this.doc.edges,moving,dx,dy);
-    if (!this.renderNudge(moving)) this.render();
+    if (!this.renderTranslation(moving)) this.render();
     this.callbacks.onChange?.();
   }
   destroy() {

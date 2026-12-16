@@ -251,7 +251,7 @@ dialog.compact { width: min(440px, calc(100vw - 40px)); }
   .brand { gap: 6px; }
   .brand strong { font-size: 20px; }
   .brand strong span { display: none; }
-  .top-nav button { font-size: 12px; padding: 0 7px; }
+  .top-nav button { font-size: 12px; padding: 0 7px; white-space: nowrap; }
   .header-right .icon-button { width: 29px; height: 29px; padding: 6px; }
   .document-bar { height: auto; min-height: 102px; padding: 8px 12px; gap: 6px; flex-wrap: wrap; }
   .document-info { gap: 7px; flex: 1 1 100%; min-width: 0; }
@@ -797,3 +797,7 @@ dialog.ai-dialog { width: min(1040px, calc(100vw - 40px)); max-height: min(900px
 #exit-connection:hover { background:#e2e6ff; }
 #exit-connection kbd { margin-left:3px; font-size:10px; color:#7d88aa; }
 @media (max-width:560px) { .canvas-hint.is-connecting { display:inline-flex; max-width:calc(100vw - 180px); } .canvas-hint.is-connecting > span,.canvas-hint.is-connecting > i { display:none; } }
+
+@media (max-width: 379px) {
+  .app-header .brand strong { display: none; }
+}

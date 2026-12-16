@@ -39,7 +39,7 @@ https://github.com/user-attachments/assets/281c120b-6c17-482c-8678-e013b6a95c07
 
 **从一段描述到一张能继续打磨的图。** 输入文字或粘贴大纲，让 AI 生成节点与连线；随后直接改字、拖动图形、调整连线和布局，保存后继续编辑，也可以邀请朋友一起完善。
 
-**v1.6.0** · 在工作台直接导入文件，从备份里挑选作品和模板。同一张图出现保存冲突时，可以对比两版并将草稿另存为副本。[查看变化](CHANGELOG.md) · [下载已发布版本](https://github.com/xiaankang/flowline/releases/latest)
+**v1.7.0** · 大图改字和移动时减少上传量，拖动分组时更新受影响的连线和跨线桥。从备份恢复后，点「查看清单」即可找到副本或用模板新建作品。[查看变化](CHANGELOG.md) · [下载已发布版本](https://github.com/xiaankang/flowline/releases/latest)
 
 | 你现在想做什么 | 从这里开始 |
 | :--- | :--- |

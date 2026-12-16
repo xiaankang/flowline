@@ -16,7 +16,17 @@ function readEnvelope(value) {
   if (!value || typeof value !== 'object' || !Number.isSafeInteger(value.revision) || value.revision < 0) throw invalidResponse();
   let workspace;
   try { workspace = validateWorkspace(value.workspace); } catch { throw invalidResponse(); }
-  return { workspace, revision: value.revision, ...(value.capabilities && typeof value.capabilities === 'object' ? { capabilities: { incremental: value.capabilities.incremental === true, history: value.capabilities.history === true, trash: value.capabilities.trash === true }, limits: value.limits && typeof value.limits === 'object' ? Object.fromEntries(Object.entries(value.limits).filter(([, number]) => Number.isSafeInteger(number) && number > 0)) : {} } : {}) };
+  const result = { workspace, revision: value.revision };
+  if (value.capabilities && typeof value.capabilities === 'object') {
+    const { incremental, documentDelta, history, trash } = value.capabilities;
+    result.capabilities = {
+      incremental: incremental === true, documentDelta: incremental === true && documentDelta === true,
+      history: history === true, trash: trash === true,
+    };
+    result.limits = value.limits && typeof value.limits === 'object'
+      ? Object.fromEntries(Object.entries(value.limits).filter(([, number]) => Number.isSafeInteger(number) && number > 0)) : {};
+  }
+  return result;
 }
 function httpError(response, body) {
   const status = response.status;
@@ -173,7 +183,7 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     }
     throw error;
   }
-  async function request(session, method, body) {
+  async function request(session, method, body, retryDelta = false) {
     assertActive(session);
     const controller = new AbortController(); session.controllers.add(controller);
     let rejectInterrupted;
@@ -187,7 +197,9 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
       try {
         response = await fetchImpl('/api/workspace', {
           method, credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal,
-          headers: { Accept: 'application/json', 'X-Flowline-Workspace-Owner': session.subject, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+          headers: { Accept: 'application/json', 'X-Flowline-Workspace-Owner': session.subject,
+            ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+            ...(retryDelta ? { 'X-Flowline-Retry-Delta': '1' } : {}) },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         });
       } catch (error) {
@@ -212,17 +224,71 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     session.revision = remote.revision; session.confirmed = remote.workspace;
     if (remote.capabilities) { session.capabilities = remote.capabilities; session.limits = remote.limits; }
   }
-  async function writeWorkspace(session, workspace, revision, base = session.confirmed) {
-    if (!session.capabilities.incremental) return readEnvelope(await request(session, 'PUT', { workspace, expectedRevision: revision }));
-    const saved = await request(session, 'PATCH', { expectedRevision: revision, changes: workspaceChanges(base, workspace, textOf) });
+  // A delta replaces whole canonical rows in place. New IDs, z-order changes,
+  // template updates and batch imports retain the existing snapshot protocol.
+  function compactChanges(session, base, changes) {
+    if (!session.capabilities.documentDelta || changes.documentOrder || changes.templates ||
+        changes.deleteDocumentIds.length || changes.upsertDocuments.length !== 1) return null;
+    const [doc] = changes.upsertDocuments;
+    const size = encoding(doc).bytes;
+    if (size < 8192) return null;
+    const previous = base.documents.find(item => item.id === doc.id);
+    if (!previous || previous.version !== doc.version || previous.kind !== doc.kind) return null;
+    const delta = { id: doc.id, name: doc.name, updatedAt: doc.updatedAt, nodes: [], edges: [] };
+    for (const key of ['nodes', 'edges']) {
+      if (doc[key].length !== previous[key].length) return null;
+      for (const [index, item] of doc[key].entries()) {
+        const old = previous[key][index];
+        if (old.id !== item.id) return null;
+        if (JSON.stringify(old) !== JSON.stringify(item)) delta[key].push(item);
+      }
+    }
+    if (encoding(delta).bytes > size / 2) return null;
+    return { documentDelta: delta, ...(Object.hasOwn(changes, 'currentId') ? { currentId: changes.currentId } : {}) };
+  }
+  async function patch(session, workspace, revision, changes, retryDelta = false) {
+    const saved = await request(session, 'PATCH', { expectedRevision: revision, changes }, retryDelta);
     if (!saved || !Number.isSafeInteger(saved.revision) || saved.revision !== revision + 1) throw invalidResponse();
     return { workspace, revision: saved.revision };
+  }
+  async function writeWorkspace(session, workspace, revision, base = session.confirmed) {
+    if (!session.capabilities.incremental) return readEnvelope(await request(session, 'PUT', { workspace, expectedRevision: revision }));
+    const changes = workspaceChanges(base, workspace, textOf);
+    const compact = compactChanges(session, base, changes);
+    if (compact) {
+      try { return await patch(session, workspace, revision, compact); }
+      catch (error) {
+        // A pre-upgrade server may have taken over since the last GET. Only
+        // fall back after an explicit format rejection, never on a timeout.
+        if (error.status !== 400 || error.code !== 'invalid_request' || !error.confirmedRejection) throw error;
+        session.capabilities.documentDelta = false;
+      }
+    }
+    return patch(session, workspace, revision, changes);
   }
   function matchesBaseOrSent(remote, base, revision, sent) {
     return (remote.revision >= revision && sameWorkspace(remote.workspace, base)) ||
       (!!sent && remote.revision > sent.revision && sameWorkspace(remote.workspace, sent.workspace));
   }
   async function reconcile(session) {
+    // Retry only an unchanged, small delta at its ORIGINAL revision. The CAS
+    // admits at most one of the attempts. If the server can't confirm the
+    // original request, read back the actual state before declaring success.
+    const sent = session.sent;
+    if (session.capabilities.documentDelta && sent.revision === session.revision &&
+        sameWorkspace(sent.workspace, session.latest.workspace)) {
+      const changes = compactChanges(session, session.confirmed, workspaceChanges(session.confirmed, sent.workspace, textOf));
+      if (changes) {
+        try {
+          const saved = await patch(session, sent.workspace, sent.revision, changes, true);
+          assertActive(session);
+          adoptBase(session, saved); session.sent = null;
+          session.lastSavedAt = new Date().toISOString(); backup(session); return;
+        } catch (error) {
+          if (!error.versionRejected && !error.confirmedRejection) throw error;
+        }
+      }
+    }
     // A GET that still sees the base does not prove an aborted PUT cannot commit later.
     // Fence it with a same-base CAS before writing a new snapshot. Retaining the original
     // sent snapshot until that fence is acknowledged makes reload safe at every await.
@@ -258,7 +324,7 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     }
     const session = {
       epoch, subject: account.subject, account: { authenticated: true, allowed: true, role: account.role, subject: account.subject },
-      capabilities: { incremental: false, history: false, trash: false }, limits: {}, backupGeneration: 0, backupPending: false, backupTask: Promise.resolve(),
+      capabilities: { incremental: false, documentDelta: false, history: false, trash: false }, limits: {}, backupGeneration: 0, backupPending: false, backupTask: Promise.resolve(),
       review: null, resolving: false, copyAttempt: null,
       loaded: false, revision: null, latest: null, confirmed: null, sent: null, rejected: null, sequence: 0,
       loading: null, drain: null, saving: false, timer: null, error: null, controllers: new Set(),
@@ -553,7 +619,7 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
   }
   return {
     load, conflictChanges, previewConflict, saveConflictCopy, enqueue, enqueueDocument, flush, retry, refresh, reset, discardRecovery, discardRejected, awaitBackup,
-    getCapabilities: () => ({ incremental: false, history: false, trash: false, ...current?.capabilities }),
+    getCapabilities: () => ({ incremental: false, documentDelta: false, history: false, trash: false, ...current?.capabilities }),
     getLimits: () => ({ ...current?.limits }),
     getSnapshot: () => current?.latest ? clone(current.latest.workspace) : null,
     getRevision: () => current?.revision ?? null,

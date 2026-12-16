@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { planBackupRestore } from '../dist/backup-selection.js';
+import { createRestoreLog, planBackupRestore } from '../dist/backup-selection.js';
 import { DiagramCanvas } from '../dist/canvas.js';
 import { createDiagram, createNode, createEdge, clone, uid, validateDiagram } from '../dist/model.js';
 import { EDGE_ROUTES, EDGE_STYLES, EDGE_ARROWS, edgePreset, connectionPreview } from '../dist/elements-ui.js';
@@ -355,9 +355,13 @@ test('cloud network failure retains editable AI result and undo, reports unsaved
 
 function workspaceBackupHarness() {
   const h = harness(), c = h.context, downloads = [], confirm = { disabled: false, isConnected: true };
-  const select = c.$;
+  const select = c.$, links = [], storage = new Map();
+  c.document.createElement = tagName => ({ tagName });
   Object.assign(c, {
-    Blob, createTemplateStore, validateWorkspace, uid, planBackupRestore,
+    Blob, createTemplateStore, validateWorkspace, uid, planBackupRestore, dashboardData: {},
+    restoreLog: createRestoreLog(() => ({
+      getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key),
+    })),
     mountBackupSelection(plan) {
       h.modal.open = true;
       // Existing whole-backup cases explicitly include identical content.
@@ -368,12 +372,14 @@ function workspaceBackupHarness() {
     cloudTemplates: [], TEMPLATE_KEY: 'flowline.templates.v1', account: { subject: 'fixture-account' },
     download(blob, extension, name) { downloads.push({ blob, extension, name }); },
     showModal() { h.modal.open = true; }, modalHeader: () => '',
-    $: selector => selector === '#confirm-backup-import' ? confirm : select(selector),
+    $: selector => selector === '#confirm-backup-import' ? confirm :
+      selector === '#toast' ? { append: link => links.push(link) } : select(selector),
   });
   vm.runInContext(section(app, 'function workspaceSnapshot()', 'const templateStorage='), c);
   vm.runInContext(section(app, 'function exportWorkspace()', 'function importLocalWorkspace()'), c);
+  vm.runInContext(section(app, 'function dashboardScope()', 'function showRestoreResults()'), c);
   vm.runInContext(section(app, 'function importWorkspaceBackup(', 'function installAccountPanel()'), c);
-  return { ...h, downloads, confirm };
+  return { ...h, downloads, confirm, links };
 }
 
 test('whole local backup exports the latest memory and inline edit after quota failure, never stale disk', async () => {
@@ -455,6 +461,10 @@ test('repeated backup restores keep same-name files, groups and template snapsho
   assert.equal(new Set(saved.documents.map(d => d.id)).size, 3);
   assert.equal(entries.length, 3);
   assert.equal(new Set(entries.map(t => t.id)).size, 3);
+  const latest = c.currentRestoration();
+  assert.equal(latest.documents.length, 1); assert.equal(latest.documents[0].id, saved.documents.at(-1).id);
+  assert.equal(latest.templates.length, 1); assert.equal(latest.templates[0].id, entries.at(-1).id);
+  assert.deepEqual(h.links.map(link => link.textContent), ['查看清单', '查看清单']);
   for (const copy of saved.documents) {
     assert.equal(copy.name, c.doc.name);
     assert.deepEqual(copy.nodes, template.diagram.nodes);
@@ -491,6 +501,13 @@ for (const outcome of ['confirmed', 'rejected', 'offline', 'conflict', 'prior-dr
     c.importWorkspaceBackup(backup);
     await h.confirm.onclick();
     assert.equal(h.notices.includes('备份已恢复为独立副本'), outcome === 'confirmed');
+    assert.equal(h.links.length, outcome === 'confirmed' ? 1 : 0);
+    const restored = c.currentRestoration();
+    if (outcome === 'confirmed') {
+      assert.equal(restored.documents[0], c.documents[1]);
+      assert.equal(restored.templates[0], c.cloudTemplates[0]);
+    } else assert.equal(restored, null);
+    assert.equal(c.restoreLog.pending('cloud:fixture-account'), !['confirmed', 'rejected'].includes(outcome));
     assert.equal(c.cloud.hasPending(), !['confirmed', 'rejected'].includes(outcome));
     if (outcome === 'rejected') {
       assert.equal(c.documents, before); assert.equal(c.cloudTemplates, templates);

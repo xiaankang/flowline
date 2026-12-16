@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { openDatabase } from '../server/sqlite.mjs';
 import { createWorkspaceStorage, WORKSPACE_LIMITS } from '../server/workspace.mjs';
 import { createCloudWorkspace } from '../dist/cloud-workspace.js';
-import { createDiagram, createNode, clone } from '../dist/model.js';
+import { createDiagram, createNode, createEdge, clone } from '../dist/model.js';
 
 const owner = { subject: 'a'.repeat(64), owner: true, name: 'Owner', email: 'owner@example.test' };
 const other = { subject: 'b'.repeat(64), owner: true, name: 'Other', email: 'other@example.test' };
@@ -32,6 +32,19 @@ async function fixture(t) {
     async save(value, expectedRevision = 0, options = {}) { return this.call('/api/workspace', { method: 'PUT', body: { workspace: value, expectedRevision }, ...options }); },
   };
 }
+
+test('workspace rejects non-object JSON bodies without changing the revision', async t => {
+  const s = await fixture(t);
+  for (const method of ['PATCH', 'PUT']) {
+    for (const body of [null, false, 0, '', []]) {
+      const result = await s.call('/api/workspace', { method, body, status: 400 });
+      assert.equal(result.data.error.code, 'invalid_request');
+    }
+  }
+  const { data } = await s.call();
+  assert.equal(data.revision, 0);
+  assert.deepEqual(data.workspace, empty());
+});
 
 test('legacy account migration is atomic, idempotent and durable without rewriting the migration source', async t => {
   const s = await fixture(t), before = workspace(createDiagram('mind'));
@@ -275,4 +288,151 @@ test('additive trash-token migration preserves existing trash payloads and assig
   for (const row of rows) { assert.match(row.delete_token, /^[a-f0-9]{32}$/); assert.deepEqual(JSON.parse(row.payload), documents.find(document => document.id === row.document_id)); }
   await db.close(); db = openDatabase(filename);
   assert.deepEqual(db.sqlite.prepare('SELECT document_id,payload,delete_token FROM flowline_workspace_trash ORDER BY document_id').all(), rows);
+});
+
+function largeDiagram() {
+  const doc = createDiagram('blank');
+  for (let i = 0; i < 160; i++) doc.nodes.push(createNode('rect', i * 12, 44, { label: '步骤' + i }));
+  doc.edges.push(createEdge(doc.nodes[0].id, doc.nodes[1].id, { autoRoute: true, label: '下一步' }));
+  return doc;
+}
+
+test('document delta replaces complete rows by ID and archives the exact reconstructed snapshot', async t => {
+  const s = await fixture(t), doc = largeDiagram(), untouched = createDiagram('mind');
+  await s.save(workspace(untouched, doc));
+  assert.equal((await s.call()).data.capabilities.documentDelta, true);
+  const after = clone(doc);
+  after.name = '修订稿';
+  after.updatedAt = '2026-12-16T00:05:00.000Z';
+  after.nodes.at(-1).label = '结束';
+  after.nodes[0].x = 0.5;
+  delete after.edges[0].autoRoute;
+  after.edges[0].target = after.nodes.at(-1).id;
+  const delta = { id: doc.id, name: after.name, updatedAt: after.updatedAt, nodes: [after.nodes.at(-1), after.nodes[0]], edges: after.edges };
+  const write = { method: 'PATCH', body: { expectedRevision: 1, changes: { documentDelta: delta, currentId: doc.id } } };
+  assert.deepEqual((await s.call('/api/workspace', write)).data, { revision: 2 });
+  await s.call('/api/workspace', { ...write, status: 409 });
+  await s.reopen();
+  assert.deepEqual((await s.call()).data.workspace, { ...workspace(untouched, after), currentId: doc.id });
+  const history = '/api/workspace/history/' + doc.id;
+  const { versions } = (await s.call(history)).data;
+  assert.equal(versions.length, 2);
+  assert.deepEqual((await s.call(history + '/' + versions[0].id)).data.document, after);
+  assert.deepEqual((await s.call(history + '/' + versions[1].id)).data.document, doc);
+});
+
+test('document delta rejects malformed, foreign, ambiguous and over-limit changes without partial writes', async t => {
+  const s = await fixture(t), doc = largeDiagram();
+  await s.save(workspace(doc));
+  await s.save(workspace(createDiagram('mind')), 0, { user: other });
+  const {id, name, updatedAt} = doc;
+  const node = {...doc.nodes[0], label:'修正'}, valid = {id, name, updatedAt, nodes:[node], edges:[]};
+  const patch = (documentDelta, extras = {}, {expectedRevision = 1, ...options} = {}) => s.call('/api/workspace', {
+    method:'PATCH', body:{expectedRevision, changes:{documentDelta,...extras}}, status:400, ...options
+  });
+  await patch(valid, {}, { user: other });
+  await patch(valid, {}, { headers:{'X-Flowline-Workspace-Owner':other.subject}, status:409 });
+  for (const bad of [null, [], {}, {...valid, id:'missing'}, {...valid,updatedAt:null}, {...valid,name:null},
+    {...valid, owner:other.subject}, {...valid,nodes:null}, {...valid,nodes:[node,node]},
+    {...valid,nodes:[{id:node.id, label:'missing fields'}]}, {...valid,nodes:[{...node,owner:owner.subject}]},
+    {...valid,nodes:[{...node, id:'absent'}]}, {...valid,nodes:[{...node, parentId:node.id}]},
+    {...valid,edges:[{...doc.edges[0],source:'absent'}]}, {...valid,edges:[{...doc.edges[0],id:node.id}]}]) await patch(bad);
+  for (const otherChange of [{upsertDocuments:[doc]},{deleteDocumentIds:[id]},{templates:[]},{documentOrder:[id]},{currentId:'absent'}]) await patch(valid,otherChange);
+  const full = largeDiagram();
+  full.nodes.push(...largeDiagram().nodes);
+  full.nodes.slice(0,165).forEach(n => {n.label='图'.repeat(4000);});
+  await s.save(workspace(full), 1);
+  const nodes = full.nodes.slice(165,180).map(n => ({...n, label:'图'.repeat(4000)}));
+  const rejected = await patch({id:full.id,name:full.name,updatedAt:full.updatedAt,edges:[],nodes},{},{expectedRevision:2,status:413});
+  assert.equal(rejected.data.error.code,'document_too_large');
+  assert.deepEqual((await s.call()).data.workspace,workspace(full));
+  assert.equal((await s.call()).data.revision,2);
+  assert.equal((await s.call('/api/workspace/history/' + id)).data.versions.length,1);
+});
+
+function connectWorkspace(t, s, intercept) {
+  const attempts = [];
+  const client = createCloudWorkspace({ debounceMs:60000, autoRetryDelays:[], fetchImpl:async (url, init) => {
+    const {method, headers} = init, body = init.body && JSON.parse(init.body);
+    const call = {method, body, bytes:init.body && Buffer.byteLength(init.body)};
+    attempts.push(call);
+    const send = async () => {
+      const result = await s.call(url,{ method, body, headers, status:null });
+      return new Response(JSON.stringify(result.data), {status:result.status, headers:result.response.headers});
+    };
+    return intercept ? intercept(call,send) : send();
+  }});
+  t.after(() => client.reset());
+  return {client, attempts, load:() => client.load({...owner,authenticated:true,allowed:true,role:'owner'})};
+}
+
+test('large edit transfers only changed node/edge rows and uses full snapshots for structural edits', async t => {
+  const s = await fixture(t), doc = largeDiagram();
+  const {client, attempts, load} = connectWorkspace(t,s);
+  await s.save(workspace(createDiagram('mind'),doc)); await load();
+  assert.equal(client.getCapabilities().documentDelta, true);
+  doc.name = '新名称'; doc.nodes[23].x += 5; doc.edges[0].label = '复核';
+  client.enqueueDocument(doc); await client.flush();
+  const {body,bytes} = attempts[1];
+  assert.ok(bytes < 1500);
+  assert.deepEqual(body.changes, {documentDelta:{id:doc.id, name:doc.name, updatedAt:doc.updatedAt, nodes:[doc.nodes[23]], edges:doc.edges},currentId:doc.id});
+  for (const change of [() => {doc.nodes.reverse();}, () => doc.nodes.push(createNode('rect',2,2)),
+    () => doc.nodes.pop(), () => {for(const n of doc.nodes)n.x++;}, () => {doc.edges=[];}]) {
+    change();client.enqueueDocument(doc);await client.flush();
+    assert.deepEqual(attempts.at(-1).body.changes.upsertDocuments,[doc]);
+    assert.deepEqual((await s.call()).data.workspace,client.getSnapshot());
+  }
+});
+
+for (const failure of ['upload','reply','restart','concurrent edit','interrupted again','undo']) {
+  test('document delta retries against the original version after ' + failure, async t => {
+    const s = await fixture(t), doc = largeDiagram();
+    await s.save(workspace(doc));
+    let count=0;
+    const {client,attempts,load} = connectWorkspace(t,s,async (call,send) => {
+      if(call.method !== 'PATCH' || ++count > (failure==='interrupted again'?2:1)) return send();
+      if(['reply','restart','undo'].includes(failure)) await send();
+      throw new TypeError('connection interrupted');
+    });
+    await load();
+    const changed=clone(doc); changed.nodes[0].label='待同步';
+    client.enqueueDocument(changed);await assert.rejects(client.flush(),{code:'network_error'});
+    assert.ok(attempts.at(-1).body.changes.documentDelta);assert.equal(client.hasPending(),true);
+    if(failure==='concurrent edit') {
+      doc.nodes[1].label='另一窗口';await s.save(workspace(doc),1);
+      await assert.rejects(client.retry(),{code:'revision_conflict'});
+      assert.deepEqual(client.getRecovery(),workspace(changed));
+      assert.deepEqual((await s.call()).data.workspace,workspace(doc));
+      return;
+    }
+    if(failure==='restart') await s.reopen();
+    if(failure==='undo') client.enqueueDocument(doc);
+    if(failure==='interrupted again') await assert.rejects(client.retry(),{code:'network_error'});
+    await client.retry();
+    if(failure!=='undo') assert.deepEqual(attempts[1].body,attempts[2].body);
+    if(['upload','reply'].includes(failure)) assert.deepEqual(attempts.map(x=>x.method),['GET','PATCH','PATCH']);
+    if(failure==='restart') assert.deepEqual(attempts.map(x=>x.method),['GET','PATCH','PATCH','GET']);
+    assert.equal(client.hasPending(),false);
+    assert.equal(client.getRevision(),failure==='undo'?3:2);
+    assert.deepEqual((await s.call()).data.workspace,workspace(failure==='undo'?doc:changed));
+    assert.equal((await s.call('/api/workspace/history/'+doc.id)).data.versions.length,failure==='undo'?3:2);
+  });
+}
+
+test('a retry receipt only confirms the identical delta at its exact account and next revision',async t=>{
+  const s=await fixture(t),doc=largeDiagram(), route='/api/workspace';
+  const {id,name,updatedAt}=doc;
+  const body={expectedRevision:1,changes:{documentDelta:{id,name,updatedAt,nodes:[{...doc.nodes[0],label:'已确认'}],edges:[]}}};
+  const original={body,method:'PATCH'}, retry={...original,headers:{'X-Flowline-Retry-Delta':'1'}};
+  await s.save(workspace(doc));await s.save(workspace(doc),0,{user:other});await s.save(workspace(doc),1,{user:other});
+  await s.call(route,original);
+  await s.call(route,{...original,status:409});
+  await s.call(route,{...retry,user:other,status:409});
+  const different=clone(body);different.changes.documentDelta.nodes[0].label='另一版';
+  await s.call(route,{...retry,body:different,status:409});
+  assert.deepEqual((await s.call(route,retry)).data,{revision:2});
+  assert.equal((await s.call(route+'/history/'+id)).data.versions.length,2);
+  await s.save(workspace(doc),2);
+  await s.call(route,{...retry,status:409});
+  assert.deepEqual((await s.call()).data.workspace,workspace(doc));
 });

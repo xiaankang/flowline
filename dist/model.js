@@ -604,26 +604,61 @@ function baseEdgeGeometry(edge, nodes, index) {
     else if (ss === ts) { const y = av.y > 0 ? Math.max(aa.y, bb.y) + gap : Math.min(aa.y, bb.y) - gap; middle = [{ x: aa.x, y }, { x: bb.x, y }]; }
     else { const x = Math.max(source.x + source.w, target.x + target.w) + 40; middle = [{ x, y: aa.y }, { x, y: bb.y }]; }
   } else middle = av.x ? [{ x: bb.x, y: aa.y }] : [{ x: aa.x, y: bb.y }];
-  let points = safeOrthogonalPoints(a, aa, middle, bb, b, source, target, av, bv), routingFailed=false;
+  let points = safeOrthogonalPoints(a, aa, middle, bb, b, source, target, av, bv), routingFailed=false, detoured=false;
   if(edge.autoRoute){
     const obstacles=nodes.filter(n=>n.id!==source.id&&n.id!==target.id&&!isContainerShape(n.shape)&&n.shape!=='text');
     if(pathBlocked(points,obstacles)){
       const detour=routeAround(aa,bb,[...obstacles,source,target]);
-      if(detour&&!pathBlocked([a,...detour,b],obstacles))points=simplifyPath([a,...detour,b]);else routingFailed=true;
+      if (detour && !pathBlocked([a,...detour,b], obstacles)) {
+        points = simplifyPath([a,...detour,b]); detoured = true;
+      } else routingFailed = true;
     }
   }
   const center = midpoint(points);
-  return { d: points.map((p, i) => `${i ? 'L' : 'M'} ${num(p.x)} ${num(p.y)}`).join(' '), labelX: num(center.x), labelY: num(center.y), points, routingFailed };
+  return { d: points.map((p, i) => `${i ? 'L' : 'M'} ${num(p.x)} ${num(p.y)}`).join(' '), labelX: num(center.x), labelY: num(center.y), points, routingFailed, detoured };
 }
 
 export function edgeGeometry(edge,nodes,index){const geometry=baseEdgeGeometry(edge,nodes,index);return {...geometry,labelX:Number(geometry.labelX)+(edge.labelOffsetX||0),labelY:Number(geometry.labelY)+(edge.labelOffsetY||0)};}
-export function edgeGeometries(doc){
+// Only vertical segments can produce a bridge. Curves expose editing knots,
+// not line segments. Re-evaluate bridges after routing all changed paths so a
+// moved vertical line can affect a completely unrelated horizontal edge.
+function withLineJumps(values) {
+  if (!values.some(value => value.edge.lineJump && value.points)) return values;
+  const verticals = [];
+  for (const {edge, points} of values) {
+    if (!points) continue;
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i-1], b = points[i];
+      if (a.x === b.x && a.y !== b.y) verticals.push([a, b, edge.id]);
+    }
+  }
+  return values.map(value => {
+    if (!value.edge.lineJump || !value.points) return value;
+    const d = pathWithJumps(value.points, verticals.filter(line => line[2] !== value.edge.id));
+    return d === value.d ? value : { ...value, d };
+  });
+}
+
+export function edgeGeometries(doc) {
   const index = new Map(doc.nodes.map(node => [node.id,node]));
-  const values=doc.edges.map(edge=>({edge,...edgeGeometry(edge,doc.nodes,index)}));
-  if (!doc.edges.some(edge => edge.lineJump)) return values;
-  const segments=values.flatMap(value=>(value.points||[]).slice(1).map((point,i)=>({id:value.edge.id,line:[value.points[i],point]})));
-  for(const value of values)if(value.edge.lineJump&&value.points)value.d=pathWithJumps(value.points,segments.filter(segment=>segment.id!==value.edge.id).map(segment=>segment.line));
-  return values;
+  return withLineJumps(doc.edges.map(edge => ({ edge, ...edgeGeometry(edge,doc.nodes,index) })));
+}
+
+/** Only for translations in a stable scene. A previously clear auto-route
+ * can only become blocked by a moved obstacle. For an existing detour or a
+ * failed route, re-run the router even when the old path is now unobstructed:
+ * moving an obstacle away can restore a shorter route. */
+export function movedEdgeGeometries(doc, previous, index, moving) {
+  const obstacles = [...moving].map(id => index.get(id)).filter(n => !isContainerShape(n.shape) && n.shape !== 'text');
+  const next = doc.edges.map(edge => {
+    const old = previous.get(edge.id);
+    if (old?.edge === edge && !moving.has(edge.source) && !moving.has(edge.target)) {
+      const routes = edge.autoRoute && edge.route === 'orthogonal' && !edge.waypoints?.length;
+      if (!routes || !obstacles.length || (!old.detoured && !old.routingFailed && old.points && !pathBlocked(old.points, obstacles))) return old;
+    }
+    return { edge, ...edgeGeometry(edge,doc.nodes,index) };
+  });
+  return withLineJumps(next);
 }
 
 export function diagramToSvg(input) {

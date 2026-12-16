@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { AccountApiError, requireMembership } from '../worker/account-api.js';
 import { validateWorkspace, MAX_WORKSPACE_BYTES, MAX_DOCUMENT_BYTES } from '../dist/workspace-schema.js';
 
 export const WORKSPACE_LIMITS = Object.freeze({ workspaceBytes: MAX_WORKSPACE_BYTES, documentBytes: MAX_DOCUMENT_BYTES, historyPerDocument: 50, historyAccountBytes: 128 * 1024 * 1024, trashBytes: 64 * 1024 * 1024, trashRetentionDays: 30 });
-const CAPABILITIES = Object.freeze({ incremental: true, history: true, trash: true });
+const CAPABILITIES = Object.freeze({ incremental: true, documentDelta: true, history: true, trash: true });
 const DAY = 86_400_000;
 const fail = (status, code, message, retryAfter) => new AccountApiError(status, code, message, retryAfter);
 const reply = (data, status = 200, headers = {}) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers } });
@@ -49,6 +50,9 @@ function info(row) {
 /** Local SQLite document store. Every CAS, archive and index change is one synchronous transaction. */
 export function createWorkspaceStorage({ db, now = Date.now } = {}) {
   const sql = db.sqlite;
+  // Only a bounded digest of the last committed delta per account. A cache
+  // miss (including restart) falls back to the normal 409 + GET comparison.
+  const receipts = new Map();
   function transaction(work) {
     sql.exec('BEGIN IMMEDIATE');
     try { const result = work(); sql.exec('COMMIT'); return result; }
@@ -108,13 +112,44 @@ export function createWorkspaceStorage({ db, now = Date.now } = {}) {
       remove.run(subject, row.sequence); bytes -= row.bytes;
     }
   }
+  // The caller has already checked the account and expectedRevision inside
+  // BEGIN IMMEDIATE. Replace rows, never merge arbitrary JSON or create IDs.
+  function applyDocumentDelta(subject, delta) {
+    keys(delta, ['id', 'name', 'updatedAt', 'nodes', 'edges']);
+    if (!validId(delta.id) || typeof delta.name !== 'string' || typeof delta.updatedAt !== 'string') {
+      throw fail(400, 'invalid_request', '文件标识、名称或更新时间无效');
+    }
+    const row = sql.prepare('SELECT payload FROM flowline_workspace_documents WHERE subject=? AND document_id=?').get(subject, delta.id);
+    if (!row) throw fail(400, 'invalid_request', '要更新的文件不在工作区中');
+    const doc = JSON.parse(row.payload);
+    for (const key of ['nodes', 'edges']) {
+      const items = delta[key];
+      if (!Array.isArray(items) || items.length > doc[key].length) throw fail(400, 'invalid_request', '图形或连线的修改列表无效');
+      if (!items.length) continue;
+      const positions = new Map(doc[key].map((item, index) => [item.id, index]));
+      for (const item of items) {
+        const index = positions.get(item?.id);
+        if (index === undefined) throw fail(400, 'invalid_request', '图形或连线不存在或重复');
+        positions.delete(item.id);
+        doc[key][index] = item;
+      }
+    }
+    return { ...doc, name: delta.name, updatedAt: delta.updatedAt };
+  }
   function patchWorkspace(subject, state, changes) {
-    keys(changes, ['upsertDocuments', 'deleteDocumentIds', 'documentOrder', 'templates', 'currentId']);
-    const upserts = changes.upsertDocuments ?? [], deletes = changes.deleteDocumentIds ?? [];
+    const partial = Object.hasOwn(changes ?? {}, 'documentDelta');
+    keys(changes, partial ? ['documentDelta', 'currentId']
+      : ['upsertDocuments', 'deleteDocumentIds', 'documentOrder', 'templates', 'currentId']);
+    const upserts = partial ? [applyDocumentDelta(subject, changes.documentDelta)] : changes.upsertDocuments ?? [];
+    const deletes = changes.deleteDocumentIds ?? [];
     if (!Array.isArray(upserts) || upserts.length > 200 || !Array.isArray(deletes) || deletes.length > 200 || deletes.some(id => !validId(id)) || new Set(deletes).size !== deletes.length) throw fail(400, 'invalid_request', '增量文件列表无效');
     // Validate changed payloads only. Unchanged documents were validated when
     // stored; their byte totals and IDs are enough to enforce account capacity.
     const validated = validate({ version: 1, documents: upserts, templates: Object.hasOwn(changes, 'templates') ? changes.templates : JSON.parse(state.templates), currentId: null });
+    // A partial row must not silently reset omitted fields to model defaults.
+    if (partial && !isDeepStrictEqual(upserts[0], validated.documents[0])) {
+      throw fail(400, 'invalid_request', '增量保存需要完整的图形或连线内容');
+    }
     const rows = sql.prepare('SELECT document_id,bytes FROM flowline_workspace_documents WHERE subject=?').all(subject);
     const byId = new Map(rows.map(row => [row.document_id, row.bytes]));
     for (const document of validated.documents) {
@@ -185,10 +220,12 @@ export function createWorkspaceStorage({ db, now = Date.now } = {}) {
       const account = await requireMembership(request, env);
       if (request.headers.get('X-Flowline-Workspace-Owner') !== account.subject) throw fail(409, 'account_changed', '当前账号已变化，请重新加载账号空间');
       const body = request.method === 'GET' ? null : await readBody(request, request.method === 'DELETE' ? 2048 : undefined);
-      if (root && body) {
+      if (root && request.method !== 'GET') {
         keys(body, request.method === 'PATCH' ? ['expectedRevision', 'changes'] : ['expectedRevision', 'workspace']);
         if (!Number.isSafeInteger(body.expectedRevision) || body.expectedRevision < 0 || body.expectedRevision >= Number.MAX_SAFE_INTEGER) throw fail(400, 'invalid_request', '空间版本号无效，请重新加载');
       }
+      const digest = root && request.method === 'PATCH' && body?.changes?.documentDelta
+        ? createHash('sha256').update(JSON.stringify(body)).digest('hex') : null;
       // No awaits inside this transaction: authorization is rechecked after body
       // upload and the revision precondition covers index, document and archive writes.
       const data = transaction(() => {
@@ -196,7 +233,13 @@ export function createWorkspaceStorage({ db, now = Date.now } = {}) {
         const timestamp = now(), subject = account.subject, state = ensureMigrated(subject, timestamp);
         if (root) {
           if (request.method === 'GET') return { workspace: readWorkspace(subject, state), revision: state.revision, capabilities: CAPABILITIES, limits: WORKSPACE_LIMITS };
-          if (state.revision !== body.expectedRevision) throw fail(409, 'revision_conflict', '云端已有较新版本，请先重新加载，当前修改尚未覆盖云端');
+          if (state.revision !== body.expectedRevision) {
+            const receipt = receipts.get(subject);
+            if (digest && request.headers.get('X-Flowline-Retry-Delta') === '1' &&
+                state.revision === body.expectedRevision + 1 && receipt?.revision === state.revision &&
+                receipt.digest === digest) return { revision: state.revision };
+            throw fail(409, 'revision_conflict', '云端已有较新版本，请先重新加载，当前修改尚未覆盖云端');
+          }
           const workspace = request.method === 'PATCH' ? patchWorkspace(subject, state, body.changes) : validate(body.workspace);
           const revision = save(account, state, workspace, timestamp);
           return request.method === 'PATCH' ? { revision } : { workspace, revision };
@@ -224,6 +267,12 @@ export function createWorkspaceStorage({ db, now = Date.now } = {}) {
         sql.prepare('DELETE FROM flowline_document_versions WHERE subject=? AND document_id=?').run(subject, row.document_id);
         return { deleted: true };
       });
+      // Publish only after COMMIT. No payload, label or session token is retained.
+      if (root && request.method !== 'GET') {
+        receipts.delete(account.subject);
+        if (digest) receipts.set(account.subject, { revision: data.revision, digest });
+        if (receipts.size > 256) receipts.delete(receipts.keys().next().value);
+      }
       return reply(data);
     } catch (error) {
       const safe = error instanceof AccountApiError ? error : fail(503, 'storage_unavailable', '账号存储暂时不可用，请稍后重试；当前修改已保留');

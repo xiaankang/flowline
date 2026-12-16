@@ -880,24 +880,32 @@ test('expanded branch controls are quiet until selected or hovered while collaps
   c.collapsedNodes.add('source');assert.equal(visible(),true);assert.match(c.svg.innerHTML,/aria-expanded="false"/);
 });
 
-test('keyboard nudges rebuild scenes with document-wide routing, containers, groups or mind branches', t => {
-  const h=harness(t), canvas=h.canvas;
-  const scene={isConnected:true,querySelector(){assert.fail('complex scenes require a complete render');}};
-  canvas.viewLayer={scene,nodes:new Map(canvas.doc.nodes.map(n=>[n.id,n]))};
-  const moving=new Set([h.source.id]);
+test('keyboard nudges reject stale scenes, partial views, transient overlays and mind branches', t => {
+  const {canvas,source,target} = harness(t);
+  const scene = { isConnected:true, querySelector(){ assert.fail('stale scene accessed'); } };
+  const nodes = new Map(canvas.doc.nodes.map(n=>[n.id,n])), moving = new Set([source.id]);
+  canvas.viewLayer = {scene,nodes,geometryById:new Map()};
   for (const flag of ['autoRoute','lineJump']) {
-    canvas.doc.edges=[createEdge(h.source.id,h.target.id,{[flag]:true})];
-    assert.equal(canvas.renderNudge(moving),false);
+    const edge = createEdge(source.id,target.id,{[flag]:true});
+    canvas.doc.edges = [edge];
+    assert.equal(canvas.renderTranslation(moving),false);
+    canvas.viewLayer.geometryById = new Map([[edge.id,{edge:{...edge}}]]);
+    assert.equal(canvas.renderTranslation(moving),false);
   }
-  canvas.doc.edges=[];
-  h.target.shape='container';
-  assert.equal(canvas.renderNudge(moving),false);
-  h.target.shape='rect';h.source.groupId='group';
-  assert.equal(canvas.renderNudge(moving),false);
-  delete h.source.groupId;
+  canvas.doc.edges = []; canvas.viewLayer.geometryById.clear();
+  nodes.delete(target.id);
+  assert.equal(canvas.renderTranslation(moving),false);
+  nodes.set(target.id,{...target});
+  assert.equal(canvas.renderTranslation(moving),false);
+  nodes.set(target.id,target);
   canvas.doc.kind='mind';
-  assert.equal(canvas.renderNudge(moving),false);
+  assert.equal(canvas.renderTranslation(moving),false);
   canvas.doc.kind='flow';
-  canvas.selectedNodes.add(h.target.id);
-  assert.equal(canvas.renderNudge(moving),false);
+  for (const key of ['hover','editingLabel','action','pendingConnection']) {
+    canvas[key] = {};
+    assert.equal(canvas.renderTranslation(moving),false);
+    canvas[key] = null;
+  }
+  canvas.selectedEdges.add('selected');
+  assert.equal(canvas.renderTranslation(moving),false);
 });

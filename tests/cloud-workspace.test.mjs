@@ -677,3 +677,40 @@ for (const reason of ['same document', 'reorder', 'delete', 'newer edit', 'secon
     assert.equal(h.cloud.getRecovery().documents[0].nodes[0].label, reason === 'newer edit' ? '后来输入' : '保留草稿');
   });
 }
+
+test('document deltas require explicit negotiation and keep the same CAS on a server downgrade',async t=>{
+  const value=workspace();
+  for(let i=0;i<60;i++)value.documents[0].nodes.push(createNode('rect',i,i));
+  const next=edited(value,'兼容旧版');
+  for(const flag of [false,undefined,null,'true',true]){
+    const h=harness(t);
+    h.queue.push(response({workspace:value,revision:5,capabilities:{incremental:true,documentDelta:flag}}));
+    await h.cloud.load(account('a'));
+    if(flag===true) h.queue.push(response({error:{code:'invalid_request',message:'旧版请求格式'}},400));
+    h.queue.push(response({revision:6}));
+    h.cloud.enqueueDocument(next.documents[0]);await h.cloud.flush();
+    assert.equal(h.calls.length,flag===true?3:2);
+    assert.equal(Boolean(h.calls[1].payload.changes.documentDelta),flag===true);
+    assert.equal(h.calls.at(-1).payload.expectedRevision,5);
+    assert.deepEqual(h.calls.at(-1).payload.changes.upsertDocuments,next.documents);
+    assert.equal(h.cloud.getCapabilities().documentDelta,false);
+  }
+});
+
+test('later edits queued during a delta retry keep their own snapshot and revision',async t=>{
+  const value=workspace();
+  for(let i=0;i<60;i++)value.documents[0].nodes.push(createNode('rect',i,i));
+  const first=edited(value,'第一次'), next=edited(first,'第二次');
+  const h=harness(t), retry=deferred();
+  h.queue.push(response({workspace:value,revision:4,capabilities:{incremental:true,documentDelta:true}}),
+    ()=>{throw new TypeError('offline');},retry.promise,response({revision:6}));
+  await h.cloud.load(account('a'));
+  h.cloud.enqueueDocument(first.documents[0]);
+  await assert.rejects(h.cloud.flush(),{code:'network_error'});
+  const draining=h.cloud.retry();await pause();
+  h.cloud.enqueueDocument(next.documents[0]);retry.resolve(response({revision:5}));
+  await draining;
+  assert.deepEqual(h.calls.slice(1).map(({payload})=>[payload.expectedRevision,payload.changes.documentDelta.nodes[0].label]),
+    [[4,'第一次'],[4,'第一次'],[5,'第二次']]);
+  assert.equal(h.cloud.getRevision(),6);assert.deepEqual(h.cloud.getSnapshot(),next);
+});

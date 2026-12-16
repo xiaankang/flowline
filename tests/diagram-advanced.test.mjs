@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DOMParser } from '@xmldom/xmldom';
 import { deflateSync,strToU8 } from 'fflate';
 import ELK from 'elkjs/lib/elk.bundled.js';
-import { createDiagram,createNode,createEdge,clone,validateDiagram,edgeGeometry,edgeGeometries,diagramToSvg } from '../dist/model.js';
+import { createDiagram,createNode,createEdge,clone,validateDiagram,edgeGeometry,edgeGeometries,movedEdgeGeometries,diagramToSvg } from '../dist/model.js';
 import { structureOperation,descendants,movableSelection,reparentDropped,translatedEdges } from '../dist/graph-structure.js';
 import { pathBlocked,pathWithJumps } from '../dist/connector-routing.js';
 import { arrangeGraph } from '../dist/graph-layout.js';
@@ -70,4 +70,37 @@ test('draw.io XML roundtrip preserves multiline and literal whitespace entities'
   const round=importDrawio(exportDrawio(d),{Parser:DOMParser}).documents[0];
   assert.equal(round.nodes[0].label,d.nodes[0].label);
   assert.equal(round.edges[0].label,d.edges[0].label);
+});
+
+test('incremental geometry tracks moving obstacles, disconnected bridges, curves, and translated bends',()=>{
+  const doc=createDiagram('blank');
+  doc.nodes=[['l',0,100],['r',500,100],['block',180,140],['u',330,0],['d',330,280],['far',760,20]]
+    .map(([id,x,y])=>createNode('rect',x,y,{id,w:90,h:50}));
+  const lr={sourceSide:'right',targetSide:'left'};
+  doc.edges=[
+    createEdge('l','r',{id:'across',...lr,autoRoute:true,lineJump:true,label:'跨过',labelOffsetY:-6}),
+    createEdge('u','d',{id:'vertical',route:'straight'}),
+    createEdge('l','r',{id:'bend',...lr,waypoints:[{x:130,y:125},{x:130,y:260},{x:410,y:260},{x:410,y:125}],lineJump:true}),
+    createEdge('l','far',{id:'curve',route:'curve',lineJump:true,waypoints:[{x:110,y:55}]}),
+  ];
+  const index=new Map(doc.nodes.map(n=>[n.id,n]));
+  let previous=new Map(edgeGeometries(doc).map(g=>[g.edge.id,g]));
+  const initial=previous.get('across').d;
+  assert.match(initial,/ Q /);
+  const move=(ids,dx,dy)=>{
+    const moving=new Set(ids);
+    for(const id of moving){const n=index.get(id);n.x+=dx;n.y+=dy;}
+    translatedEdges(doc.edges,moving,dx,dy);
+    const next=movedEdgeGeometries(doc,previous,index,moving);
+    assert.deepEqual(next,edgeGeometries(doc));
+    previous=new Map(next.map(g=>[g.edge.id,g]));
+  };
+  const stationary=previous.get('across');
+  move(['far'],1,0);assert.equal(previous.get('across'),stationary);
+  move(['block'],0,-30);assert.notEqual(previous.get('across').d,initial);
+  move(['block'],0,30);assert.equal(previous.get('across').d,initial);
+  move(['d'],1,0);assert.doesNotMatch(previous.get('across').d,/ Q /);
+  move(['d'],-1,0);assert.equal(previous.get('across').d,initial);
+  move(['l','r'],3,7);
+  for(let i=0;i<25;i++) move([doc.nodes[i%doc.nodes.length].id],i%2?3:-6,i%3?-2:9);
 });

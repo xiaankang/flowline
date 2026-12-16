@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createDiagram, createNode, clone} from '../dist/model.js';
-import {planBackupRestore} from '../dist/backup-selection.js';
+import {planBackupRestore, createRestoreLog} from '../dist/backup-selection.js';
 
 const make = n => Array.from({length:n}, (_,i) => {
   const d=createDiagram('blank'); d.name='作品 '+i; d.nodes.push(createNode('round',0,0,{label:'主题 '+i})); return d;
@@ -48,4 +48,39 @@ test('完整校验源文件，拒绝损坏的图和携带账号字段的备份',
   backup.documents[1].edges.push({id:'e',source:'a',target:'b'});
   assert.throws(()=>planBackupRestore(backup,space([])),/不存在/);
   assert.throws(()=>planBackupRestore({...space(make(1)),subject:'bad'},space([])),/归属/);
+});
+
+test('a restore list only resolves confirmed copies in its own workspace and follows renames',()=>{
+  const data=new Map(), storage=()=>({getItem:key=>data.get(key),setItem:(key,value)=>data.set(key,value),removeItem:key=>data.delete(key)});
+  const copy={id:'c',name:'敏感标题'}, template={id:'t',name:'我的模板'}, a='cloud:one';
+  const original={id:'original',name:copy.name};
+  const log=createRestoreLog(storage);
+  log.stage(a,[copy],[template]);
+  const view={documents:[original,copy],templates:[template]};
+  assert.equal(log.current(a,view),null);
+  assert.equal(log.confirm(a,{documents:[original,copy],templates:[]}),false);
+  assert.equal(log.current('cloud:two',view),null);
+  assert.equal(log.confirm(a,view),true);
+  assert.deepEqual(log.current(a,view),{documents:[copy],templates:[template]});
+  assert.ok(![...data.values()].some(value=>value.includes('标题')||value.includes('模板')));
+  const reloaded=createRestoreLog(storage);
+  copy.name='已重命名';
+  assert.equal(reloaded.current(a,view).documents[0].name,copy.name);
+  reloaded.stage(a,[{id:'rejected'}],[]);
+  assert.equal(reloaded.confirm(a,view),false);
+  assert.deepEqual(reloaded.current(a,{documents:[original],templates:[template]}),{documents:[],templates:[template]});
+  reloaded.dismiss(a);
+  assert.equal(createRestoreLog(storage).current(a,view),null);
+  assert.equal(view.documents.length,2);
+});
+
+test('a corrupt or unavailable tab store never blocks a confirmed restore',()=>{
+  for (const store of [()=>{throw Error('storage disabled');},()=>({getItem:()=>'{bad',setItem(){throw Error('full');}}),
+    ()=>({getItem:()=>'{"last":{"documents":"bad","templates":null}}'})]){
+    const log=createRestoreLog(store), doc={id:'copy'},view={documents:[doc],templates:[]};
+    assert.equal(log.current('a',view),null);
+    log.stage('a',[doc],[]);assert.equal(log.confirm('a',view),true);
+    assert.deepEqual(log.current('a',view),view);
+    assert.equal(log.current('b',view),null);
+  }
 });
