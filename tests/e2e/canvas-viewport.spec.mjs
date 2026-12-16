@@ -1,4 +1,5 @@
-import { test, expect, register, create, saved, node, addRectangle } from './fixtures.mjs';
+import { createDiagram, createNode, createEdge, edgeGeometry } from '../../dist/model.js';
+import { test, expect, register, create, saved, node, addRectangle, workspace } from './fixtures.mjs';
 
 const canvas = page => page.locator('#canvas svg.diagram-canvas');
 const center = async locator => {
@@ -120,4 +121,45 @@ test('脑图缩放后折叠、展开和连线控制点可用', async ({ page }) 
   await zoomOut(page, point);
   expect(await screenScale(handle)).toBeCloseTo(1);
   expect((await screenScale(path)) * Number(await path.getAttribute('stroke-width'))).toBeCloseTo(14);
+});
+
+test('方向键只更新所选图形与相关连线，命中区、文字、缩放和撤销重做保持一致',async({page})=>{
+  await register(page);
+  const d=createDiagram('blank');
+  d.nodes=['发起','复核','归档'].map((label,i)=>createNode('rect',i*275,i*65,{label,id:'node'+i}));
+  d.edges=[
+    createEdge('node0','node1',{id:'a',sourceSide:'right',targetSide:'left',route:'straight',label:'提交',labelOffsetX:8}),
+    createEdge('node1','node2',{id:'b',sourceSide:'right',targetSide:'left',route:'curve',label:'完成',labelOffsetY:6}),
+    createEdge('node0','node2',{id:'c',sourceSide:'bottom',targetSide:'bottom'}),
+  ];
+  await page.locator('#import-file').setInputFiles({name:'流程图.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(d))});
+  const target=node(page,'复核');
+  await target.click();await page.mouse.move(5,5);
+  await zoomOut(page,await center(target.locator('text')));
+  const untouched=await node(page,'归档').elementHandle();
+  const stationary=canvas(page).locator('[data-edge-id=c] [data-edge-line]');
+  const stationaryPath=await stationary.getAttribute('d');
+  const bounds=canvas(page).locator('[data-selection-bounds]');
+  const x=Number(await bounds.getAttribute('x')),y=Number(await bounds.getAttribute('y'));
+  await page.keyboard.press('ArrowRight');await page.keyboard.press('Shift+ArrowDown');
+  await saved(page);
+  expect(await untouched.evaluate(item=>item.isConnected)).toBe(true);
+  await expect(target).toHaveAttribute('transform','translate(276,75)');
+  expect(Number(await bounds.getAttribute('x'))).toBeCloseTo(x+1,4);
+  expect(Number(await bounds.getAttribute('y'))).toBeCloseTo(y+10,4);
+  const read=async()=>(await workspace(page)).documents[0];
+  const savedDiagram=await read();
+  expect(savedDiagram.nodes[1]).toMatchObject({x:276,y:75});
+  for(const edge of savedDiagram.edges.slice(0,2)) {
+    const geometry=edgeGeometry(edge,savedDiagram.nodes), item=canvas(page).locator(`[data-edge-id=${edge.id}]`);
+    await expect(item.locator('[data-edge-line]')).toHaveAttribute('d',geometry.d);
+    await expect(item.locator('[data-hit-width]')).toHaveAttribute('d',geometry.d);
+    await expect(item.locator('[data-edge-label]')).toHaveAttribute('transform',`translate(${geometry.labelX},${geometry.labelY})`);
+  }
+  await expect(stationary).toHaveAttribute('d',stationaryPath);
+  await page.locator('[data-action=undo]').click();await saved(page);
+  expect((await read()).nodes[1]).toMatchObject({x:276,y:65});
+  await page.locator('[data-action=redo]').click();await saved(page);
+  await page.reload();await expect(target).toHaveAttribute('transform','translate(276,75)');
+  expect((await read()).nodes).toEqual(savedDiagram.nodes);
 });

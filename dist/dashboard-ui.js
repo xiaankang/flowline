@@ -1,5 +1,6 @@
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const icons = {
+  import: '<path d="M12 15V3m-5 5 5-5 5 5M4 14v6h16v-6"/>',
   recent: '<circle cx="12" cy="12" r="8"/><path d="M12 7v5l3 2"/>',
   works: '<path d="M3 6h6l2 2h10v12H3zM3 6V4h6l2 2h10"/>',
   people: '<circle cx="9" cy="8" r="3"/><path d="M3 21v-3a6 6 0 0 1 12 0v3M16 5a3 3 0 0 1 0 6m2 3a5 5 0 0 1 4 5v2"/>',
@@ -29,7 +30,7 @@ let instanceCount = 0;
 /** The host owns persistence and permissions. Scope must change with identity or
  * workspace. Successful management callbacks are followed by a scoped refresh;
  * stale completions never update a newer dashboard or dialog. */
-export function installDashboardUI({ root, getState, onOpen, onCreate, onRename, onCopy, onDelete, onMove, onCreateCollection, onRenameCollection, onDeleteCollection, onRefresh, onTrash, onAccount, onError, preview }) {
+export function installDashboardUI({ root, getState, onOpen, onCreate, onImport, onRename, onCopy, onDelete, onMove, onCreateCollection, onRenameCollection, onDeleteCollection, onRefresh, onTrash, onAccount, onError, preview }) {
   if (!root || typeof getState !== 'function') throw new TypeError('作品工作台需要 root 和 getState');
   const dom = root.ownerDocument || document, prefix = `dashboard-${++instanceCount}`;
   const personal = dom.documentElement?.hasAttribute('data-flowline-personal');
@@ -106,7 +107,7 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
     return `<button type="button" class="dash-nav-item ${active ? 'is-active' : ''}" data-dash-view="${escapeHtml(viewName)}" data-dash-focus="view:${escapeHtml(viewName)}" ${active ? 'aria-current="page"' : ''}>${icon(glyph)}<span>${escapeHtml(label)}</span>${typeof count === 'number' ? `<small>${count}</small>` : ''}</button>`;
   }
   function newMenu() {
-    return `<details class="dash-create dash-menu"><summary class="dash-primary" data-dash-focus="create">${icon('plus')}新建作品${icon('chevron')}</summary><div class="dash-menu-panel">${[['flow', '空白流程图', '连接步骤，梳理流程'], ['mind', '空白思维导图', '展开主题，整理想法'], ['template', '从模板开始', '选择适合的结构'], ['ai', '用 AI 生成', '描述想法或粘贴大纲']].map(([id, label, description]) => `<button type="button" data-dash-create="${id}" ${busy ? 'disabled' : ''}>${icon(id)}<span><strong>${label}</strong><small>${description}</small></span></button>`).join('')}</div></details>`;
+    return `<details class="dash-create dash-menu"><summary class="dash-primary" data-dash-focus="create">${icon('plus')}新建作品${icon('chevron')}</summary><div class="dash-menu-panel">${[['flow', '空白流程图', '连接步骤，梳理流程'], ['mind', '空白思维导图', '展开主题，整理想法'], ['template', '从模板开始', '选择适合的结构'], ['ai', '用 AI 生成', '描述想法或粘贴大纲']].map(([id, label, description]) => `<button type="button" data-dash-create="${id}" ${busy ? 'disabled' : ''}>${icon(id)}<span><strong>${label}</strong><small>${description}</small></span></button>`).join('')}${actionButton('import', icon('import') + '<span><strong>导入文件</strong><small>作品、大纲或空间备份</small></span>', null, 'dash-import', state().loading)}</div></details>`;
   }
   function emptyMarkup(value, error) {
     if (value.loading) return '<div class="dash-empty" role="status"><div class="dash-loading-mark" aria-hidden="true"></div><h3>正在读取作品…</h3><p>稍等片刻，你的作品马上就绪。</p></div>';
@@ -115,7 +116,7 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
     if (query || type !== 'all') return `<div class="dash-empty">${icon('search')}<h3>没有找到匹配的作品</h3><p>试试其他关键词，或清除筛选。</p>${actionButton('clear-filters', '清除筛选', null, 'dash-secondary')}</div>`;
     if (personal && view === 'collab') return `<div class="dash-empty">${icon('people')}<h3>在团队窗口一起创作</h3><p>登录团队账号查看共享作品。连接时不会上传本机作品。</p>${actionButton('connect-team', '连接团队服务器', null, 'dash-primary')}</div>`;
     const isCollection = view.startsWith('collection:');
-    return `<div class="dash-empty">${icon(isCollection ? 'collection' : 'works')}<h3>${isCollection ? '作品集还是空的' : view === 'collab' ? '暂时没有协作作品' : '从第一张图开始'}</h3><p>${isCollection ? '在作品的“更多操作”中，选择移动到这个作品集。' : view === 'collab' ? '朋友将你添加为协作成员后，作品就会出现在这里。' : '画一个流程，或把脑海中的想法展开。'}</p>${isCollection ? actionButton('show-mine', '查看我的作品', null, 'dash-secondary') : view === 'collab' ? '' : `<button type="button" class="dash-primary" data-dash-create="flow">${icon('plus')}新建流程图</button>`}</div>`;
+    return `<div class="dash-empty">${icon(isCollection ? 'collection' : 'works')}<h3>${isCollection ? '作品集还是空的' : view === 'collab' ? '暂时没有协作作品' : '从第一张图开始'}</h3><p>${isCollection ? '在作品的“更多操作”中，选择移动到这个作品集。' : view === 'collab' ? '朋友将你添加为协作成员后，作品就会出现在这里。' : '画一个流程，或把脑海中的想法展开。'}</p>${isCollection ? actionButton('show-mine', '查看我的作品', null, 'dash-secondary') : view === 'collab' ? '' : `<div class="dash-empty-actions"><button type="button" class="dash-primary" data-dash-create="flow">${icon('plus')}新建流程图</button>${actionButton('import', icon('import') + '导入文件', null, 'dash-secondary')}</div>`}</div>`;
   }
   function render() {
     if (!visible) return;
@@ -255,6 +256,7 @@ export function installDashboardUI({ root, getState, onOpen, onCreate, onRename,
     if (['new-collection', 'rename-collection', 'delete-collection', 'rename', 'delete', 'move'].includes(action)) { if (!busy) dialogFor(action, button); return; }
     closeMenus();
     const item = findItem(data.dashKind, data.dashId);
+    if (action === 'import') { if (!busy) onImport?.(); return; }
     if (action === 'open' && item) perform(onOpen, [reference(item)]);
     if (action === 'copy' && item?.kind === 'private') perform(onCopy, [reference(item)], { refresh: true, success: '副本已创建。' });
     if (action === 'refresh') perform(onRefresh, [], { loading: true });

@@ -561,8 +561,9 @@ function midpoint(points) {
   return points[0];
 }
 
-function baseEdgeGeometry(edge, nodes) {
-  const source = nodes.find(n => n.id === edge.source), target = nodes.find(n => n.id === edge.target);
+function baseEdgeGeometry(edge, nodes, index) {
+  const source = index ? index.get(edge.source) : nodes.find(n => n.id === edge.source);
+  const target = index ? index.get(edge.target) : nodes.find(n => n.id === edge.target);
   if (!source || !target) return { d: '', labelX: 0, labelY: 0 };
   const ss = edge.sourceSide || 'bottom', ts = edge.targetSide || 'top';
   const a = nodeAnchor(source, ss), b = nodeAnchor(target, ts), av = vectors[ss], bv = vectors[ts];
@@ -615,9 +616,11 @@ function baseEdgeGeometry(edge, nodes) {
   return { d: points.map((p, i) => `${i ? 'L' : 'M'} ${num(p.x)} ${num(p.y)}`).join(' '), labelX: num(center.x), labelY: num(center.y), points, routingFailed };
 }
 
-export function edgeGeometry(edge,nodes){const geometry=baseEdgeGeometry(edge,nodes);return {...geometry,labelX:Number(geometry.labelX)+(edge.labelOffsetX||0),labelY:Number(geometry.labelY)+(edge.labelOffsetY||0)};}
+export function edgeGeometry(edge,nodes,index){const geometry=baseEdgeGeometry(edge,nodes,index);return {...geometry,labelX:Number(geometry.labelX)+(edge.labelOffsetX||0),labelY:Number(geometry.labelY)+(edge.labelOffsetY||0)};}
 export function edgeGeometries(doc){
-  const values=doc.edges.map(edge=>({edge,...edgeGeometry(edge,doc.nodes)}));
+  const index = new Map(doc.nodes.map(node => [node.id,node]));
+  const values=doc.edges.map(edge=>({edge,...edgeGeometry(edge,doc.nodes,index)}));
+  if (!doc.edges.some(edge => edge.lineJump)) return values;
   const segments=values.flatMap(value=>(value.points||[]).slice(1).map((point,i)=>({id:value.edge.id,line:[value.points[i],point]})));
   for(const value of values)if(value.edge.lineJump&&value.points)value.d=pathWithJumps(value.points,segments.filter(segment=>segment.id!==value.edge.id).map(segment=>segment.line));
   return values;

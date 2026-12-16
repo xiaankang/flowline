@@ -535,8 +535,8 @@ export class DiagramCanvas {
     return `<g data-edge-id="${esc(edge.id)}" data-edge-controls="true">${segmentHandles}${bendHandles}${handle(points[0],'data-edge-end="source"','end','拖动改接起点')}${handle(points.at(-1),'data-edge-end="target"','end','拖动改接终点')}</g>`;
   }
 
-  // Only a pure camera move may reuse this render. Selection, content and
-  // transient drag/connection previews always rebuild their own SVG.
+  // A camera move can reuse the stable scene. Drag and connection previews
+  // always rebuild their own SVG.
   renderViewport() {
     const layer = this.viewLayer;
     if (!layer || this.pendingConnection || (this.action && this.action.type !== 'pan')) return this.render();
@@ -956,6 +956,47 @@ export class DiagramCanvas {
     this.setSelection([node.id]);
     this.callbacks.onChange?.();
   }
+  // Reuse only a stable, flat flowchart scene for single-node keyboard nudges.
+  // Routing around obstacles and line jumps may change non-adjacent paths.
+  renderNudge(moving) {
+    const layer = this.viewLayer;
+    if (!layer?.scene?.isConnected || this.doc.kind !== 'flow' || this.action || this.editingLabel ||
+        this.pendingConnection || this.hover || this.selectedEdges.size || this.selectedNodes.size !== 1 ||
+        moving.size !== 1 || this.doc.nodes.some(node => node.parentId || node.groupId || node.isGroup || isContainerShape(node.shape)) ||
+        this.doc.edges.some(edge => edge.autoRoute || edge.lineJump)) return false;
+    const [id] = moving, node = layer.nodes.get(id);
+    if (!node || !this.selectedNodes.has(id) || node !== this.doc.nodes.find(item => item.id === id)) return false;
+    if (layer.nudge?.id !== id) {
+      const group = layer.scene.querySelector('.canvas-node.is-selected');
+      const selection = layer.scene.querySelector('[data-selection-layer]');
+      if (!group || group.getAttribute('data-node-id') !== id || !selection) return false;
+      const connected = this.doc.edges.filter(edge => edge.source === id || edge.target === id);
+      const elements = new Map();
+      if (connected.length) for (const item of layer.scene.querySelectorAll('.canvas-edge')) {
+        elements.set(item.getAttribute('data-edge-id'),item);
+      }
+      const paths = [];
+      for (const edge of connected) {
+        const item = elements.get(edge.id);
+        const line = item?.querySelector('[data-edge-line]'), hit = item?.querySelector('[data-hit-width]');
+        const label = item?.querySelector('[data-edge-label]');
+        if (!line || !hit || !!label !== !!edge.label) return false;
+        paths.push({edge, line, hit, label});
+      }
+      layer.nudge = {id, group, selection, paths};
+    }
+    const {group, selection, paths} = layer.nudge;
+    group.setAttribute('transform', `translate(${node.x},${node.y})`);
+    for (const {edge,line,hit,label} of paths) {
+      const geometry = edgeGeometry(edge,this.doc.nodes,layer.nodes);
+      line.setAttribute('d',geometry.d);
+      hit.setAttribute('d',geometry.d);
+      label?.setAttribute('transform',`translate(${geometry.labelX},${geometry.labelY})`);
+    }
+    selection.innerHTML = layer.selection();
+    return true;
+  }
+
   moveSelection(dx, dy) {
     if(this.readOnly)return;
     this.cancelAction();
@@ -963,7 +1004,7 @@ export class DiagramCanvas {
     const moving=movableSelection(this.doc,[...this.selectedNodes]);if(!moving.size)return;
     dx=clamp(dx,Math.max(...this.doc.nodes.filter(n=>moving.has(n.id)).map(n=>-100000-n.x)),Math.min(...this.doc.nodes.filter(n=>moving.has(n.id)).map(n=>100000-n.x)));dy=clamp(dy,Math.max(...this.doc.nodes.filter(n=>moving.has(n.id)).map(n=>-100000-n.y)),Math.min(...this.doc.nodes.filter(n=>moving.has(n.id)).map(n=>100000-n.y)));
     for(const node of this.doc.nodes)if(moving.has(node.id)){node.x+=dx;node.y+=dy;}translatedEdges(this.doc.edges,moving,dx,dy);
-    this.render();
+    if (!this.renderNudge(moving)) this.render();
     this.callbacks.onChange?.();
   }
   destroy() {

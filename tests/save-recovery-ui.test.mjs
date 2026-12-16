@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { singleChangedDocument } from '../dist/conflict-copy.js';
 import { createCloudWorkspace } from '../dist/cloud-workspace.js';
 import { createCloudDraftStore } from '../dist/cloud-draft-store.js';
 import { createDiagram, createNode, clone } from '../dist/model.js';
@@ -57,6 +58,7 @@ function harness(cloud, { actualToast = false } = {}) {
   for (const id of ['#app', '#modal', '#save-status', '#toast', '#modal-content .modal-header', '#document-name', '.local-note span']) elements.set(id, node(id === '#modal' ? 'dialog' : 'div'));
   const document = { title: '', body: node(), createElement: tagName => node(tagName) };
   const context = vm.createContext({
+    singleChangedDocument, mountConflictReview() {}, identityTask:null, dashboardReady:true,
     cloud, account: { ...account }, accountUI: null, workspaceMode: 'cloud', activeRoom: null, workspaceLocked: false, homeVisible: false, cloudLocalError: null,
     memoryWorkspace: clone(cloud.getSnapshot()),
     workspaceSnapshot: () => clone(context.memoryWorkspace),
@@ -168,7 +170,7 @@ test('conflict recovery locks the canvas, requires backup, and then uses a fresh
   const h = await conflictHarness(t); h.context.setWorkspaceLock(false);
   assert.equal(h.context.workspaceLocked, true);
   assert.equal(h.overlay().tagName, 'DIALOG'); assert.equal(h.overlay().open, true);
-  const backup = h.overlay().children[1], adopt = h.overlay().children[2];
+  const backup = h.elements.get('#download-conflict-backup'), adopt = h.elements.get('#adopt-cloud-version');
   assert.equal(adopt.disabled, true);
   backup.onclick(); assert.equal(adopt.disabled, false);
   assert.deepEqual(JSON.parse(await h.downloads[0].blob.text()), h.edited);
@@ -184,7 +186,7 @@ test('conflict recovery locks the canvas, requires backup, and then uses a fresh
 
 test('failed backup download never enables discarding the conflicted draft', async t => {
   const h = await conflictHarness(t); h.context.download = () => { throw new Error('download unavailable'); };
-  h.context.showCloudConflict(); const backup = h.overlay().children[1], adopt = h.overlay().children[2];
+  h.context.showCloudConflict(); const backup = h.elements.get('#download-conflict-backup'), adopt = h.elements.get('#adopt-cloud-version');
   assert.throws(() => backup.onclick(), /download unavailable/);
   assert.equal(adopt.disabled, true); assert.equal(h.cloud.hasPending(), true);
   assert.deepEqual(h.cloud.getRecovery(), h.edited);
@@ -192,7 +194,7 @@ test('failed backup download never enables discarding the conflicted draft', asy
 
 test('stale conflict buttons cannot export or adopt a previous account draft after an identity change', async t => {
   const h = await conflictHarness(t); h.context.showCloudConflict();
-  const backup = h.overlay().children[1], adopt = h.overlay().children[2];
+  const backup = h.elements.get('#download-conflict-backup'), adopt = h.elements.get('#adopt-cloud-version');
   h.context.account = { ...account, subject: 'owner-b' };
   backup.onclick(); await adopt.onclick();
   assert.equal(h.downloads.length, 0); assert.equal(h.replacements.length, 0);
@@ -211,8 +213,8 @@ test('a stale save-panel backup handler cannot export data after an identity cha
 test('a cloud reconciliation completed after an account change cannot replace the new account UI', async t => {
   const h = await conflictHarness(t); let resolve;
   h.cloud.discardRecovery = () => new Promise(done => { resolve = done; });
-  h.context.showCloudConflict(); h.overlay().children[1].onclick();
-  const completion = h.overlay().children[2].onclick();
+  h.context.showCloudConflict(); h.elements.get('#download-conflict-backup').onclick();
+  const completion = h.elements.get('#adopt-cloud-version').onclick();
   h.context.account = { ...account, subject: 'owner-b' };
   resolve({ workspace: h.remote, revision: 4 }); await completion;
   assert.equal(h.replacements.length, 0); assert.equal(h.notices.length, 0);
@@ -399,4 +401,34 @@ test('after a modal closes, notification feedback returns to the canvas without 
   assert.equal(globalToast.classList.contains('visible'), true); assert.equal(globalToast.textContent, '新的画布提示');
   assert.equal(h.timers.size, 1);
   h.advance(5000); assert.equal(globalToast.classList.contains('visible'), false);
+});
+
+test('conflict export uses the detached draft, even after reload shows a different remote document', async t => {
+  const h = await conflictHarness(t);
+  h.context.showCloudConflict();
+  const single = h.overlay().children.find(button => button.id === 'download-conflict-document');
+  assert.ok(single);
+  single.onclick();
+  assert.deepEqual(JSON.parse(await h.downloads[0].blob.text()), h.edited.documents[0]);
+  assert.equal(h.cloud.hasPending(), true);
+  h.context.account = { ...account, subject: 'other-user' };
+  single.onclick();
+  assert.equal(h.downloads.length, 1);
+});
+
+test('a restored multi-document conflict cannot be dismissed with only one diagram', async t => {
+  const base = fixture(), second = createDiagram('blank'), store = draftStore();
+  base.documents.push(second);
+  const first = createCloudWorkspace(cloudOptions(base, store)); await first.load(account);
+  const edited=clone(base);
+  edited.documents[0].name='草稿甲'; edited.documents[1].name='草稿乙';
+  first.enqueue(edited);first.reset();
+  const remote=clone(base);remote.documents[0].name='线上';
+  const cloud=createCloudWorkspace(cloudOptions(remote, store));t.after(()=>cloud.reset());
+  await cloud.load(account);
+  const h=harness(cloud);h.context.showCloudConflict();
+  assert.equal(h.elements.get('#download-conflict-document'),undefined);
+  assert.equal(h.elements.get('#adopt-cloud-version').disabled,true);
+  h.elements.get('#download-conflict-backup').onclick();
+  assert.deepEqual(JSON.parse(await h.downloads[0].blob.text()),edited);
 });

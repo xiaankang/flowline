@@ -879,3 +879,25 @@ test('expanded branch controls are quiet until selected or hovered while collaps
   c.selectedNodes.clear();c.portHoverNodeId='source';assert.equal(visible(),true);c.portHoverNodeId=null;
   c.collapsedNodes.add('source');assert.equal(visible(),true);assert.match(c.svg.innerHTML,/aria-expanded="false"/);
 });
+
+test('keyboard nudges rebuild scenes with document-wide routing, containers, groups or mind branches', t => {
+  const h=harness(t), canvas=h.canvas;
+  const scene={isConnected:true,querySelector(){assert.fail('complex scenes require a complete render');}};
+  canvas.viewLayer={scene,nodes:new Map(canvas.doc.nodes.map(n=>[n.id,n]))};
+  const moving=new Set([h.source.id]);
+  for (const flag of ['autoRoute','lineJump']) {
+    canvas.doc.edges=[createEdge(h.source.id,h.target.id,{[flag]:true})];
+    assert.equal(canvas.renderNudge(moving),false);
+  }
+  canvas.doc.edges=[];
+  h.target.shape='container';
+  assert.equal(canvas.renderNudge(moving),false);
+  h.target.shape='rect';h.source.groupId='group';
+  assert.equal(canvas.renderNudge(moving),false);
+  delete h.source.groupId;
+  canvas.doc.kind='mind';
+  assert.equal(canvas.renderNudge(moving),false);
+  canvas.doc.kind='flow';
+  canvas.selectedNodes.add(h.target.id);
+  assert.equal(canvas.renderNudge(moving),false);
+});

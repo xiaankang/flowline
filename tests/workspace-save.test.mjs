@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { planBackupRestore } from '../dist/backup-selection.js';
 import { DiagramCanvas } from '../dist/canvas.js';
 import { createDiagram, createNode, createEdge, clone, uid, validateDiagram } from '../dist/model.js';
 import { EDGE_ROUTES, EDGE_STYLES, EDGE_ARROWS, edgePreset, connectionPreview } from '../dist/elements-ui.js';
@@ -356,7 +357,14 @@ function workspaceBackupHarness() {
   const h = harness(), c = h.context, downloads = [], confirm = { disabled: false, isConnected: true };
   const select = c.$;
   Object.assign(c, {
-    Blob, createTemplateStore, validateWorkspace, uid,
+    Blob, createTemplateStore, validateWorkspace, uid, planBackupRestore,
+    mountBackupSelection(plan) {
+      h.modal.open = true;
+      // Existing whole-backup cases explicitly include identical content.
+      for (const row of plan.rows) row.selected = true;
+      confirm.disabled = false;
+      return {button:confirm, busy(value) { confirm.disabled = value; }};
+    },
     cloudTemplates: [], TEMPLATE_KEY: 'flowline.templates.v1', account: { subject: 'fixture-account' },
     download(blob, extension, name) { downloads.push({ blob, extension, name }); },
     showModal() { h.modal.open = true; }, modalHeader: () => '',

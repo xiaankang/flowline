@@ -40,7 +40,7 @@ function harness(original = approvalFixture()) {
     getSelection() { return { nodes: [...this.selectedNodes], edges: [...this.selectedEdges] }; },
   };
   const c = vm.createContext({
-    homeVisible:false, enterEditor() {}, refreshDashboard:async()=>true,
+    identityTask:null, homeVisible:false, enterEditor() {}, refreshDashboard:async()=>true,
     doc: canvas.doc, documents: [canvas.doc], histories: new Map(), canvas,
     document: { activeElement: null, querySelector: () => null }, enhancedUI: { suspend() {} }, activeRoom: null,
     workspaceMode: 'local', storageBlocked: false, KEY: 'flowline.workspace.v1',

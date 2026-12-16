@@ -48,3 +48,26 @@ test('crossing bridges are independent of edge order and support horizontal stra
   const d=fixture();d.nodes=[createNode('rect',0,68,{id:'a',w:40}),createNode('rect',260,68,{id:'b',w:40}),createNode('rect',130,-100,{id:'c',w:40}),createNode('rect',130,200,{id:'d',w:40})];d.edges=[createEdge('a','b',{id:'horizontal',route:'straight',sourceSide:'right',targetSide:'left',lineJump:true}),createEdge('c','d',{id:'vertical',route:'straight',sourceSide:'bottom',targetSide:'top'})];
   const first=edgeGeometries(d).find(g=>g.edge.id==='horizontal').d;assert.match(first,/ Q /);d.edges.reverse();assert.equal(edgeGeometries(d).find(g=>g.edge.id==='horizontal').d,first);
 });
+
+test('Markdown sections own their lists, including nested and skipped headings', () => {
+  const entries = text => {
+    const d = importMarkdown(text).documents[0], names = new Map(d.nodes.map(n => [n.id, n.label]));
+    return d.nodes.map(n => [n.label, names.get(d.edges.find(e => e.target === n.id)?.source) ?? null]);
+  };
+  assert.deepEqual(entries('# 发布\n## 研发\n- 联调\n  - 接口\n#### 待办\n1. 确认\n## 测试\n- 回归\n# 归档\n说明'), [
+    ['发布',null],['研发','发布'],['联调','研发'],['接口','联调'],['待办','研发'],['确认','待办'],['测试','发布'],['回归','测试'],['归档',null],['说明','归档']
+  ]);
+  assert.deepEqual(entries('## 计划\n### 交付\n- 待办\n\t- 子任务\n- 完成\n## 复盘'),[
+    ['计划',null],['交付','计划'],['待办','交付'],['子任务','待办'],['完成','交付'],['复盘',null]
+  ]);
+  assert.deepEqual(entries('- 一\n  - 子项\n- 二'), [['一',null],['子项','一'],['二',null]]);
+});
+
+test('draw.io XML roundtrip preserves multiline and literal whitespace entities', () => {
+  const d=fixture();
+  d.nodes[0].label='提交\n订单\t&#10; & "中文"';
+  d.edges[0].label='状态\r\n待确认\t&lt;备注&gt;';
+  const round=importDrawio(exportDrawio(d),{Parser:DOMParser}).documents[0];
+  assert.equal(round.nodes[0].label,d.nodes[0].label);
+  assert.equal(round.edges[0].label,d.edges[0].label);
+});

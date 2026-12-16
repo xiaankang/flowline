@@ -1,4 +1,5 @@
 import { MAX_WORKSPACE_BYTES, validateWorkspace } from './workspace-schema.js';
+import { singleChangedDocument, prepareConflictCopy } from './conflict-copy.js';
 import { withRequestId } from './request-error.js';
 
 const clone = value => value === null ? null : JSON.parse(JSON.stringify(value));
@@ -91,8 +92,8 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     try { onStatus(state, message, saveState(session)); } catch { /* Views cannot invalidate a confirmed write. */ }
   }
   function recordFor(session) {
-    if (session.recoveryRecord) return session.recoveryRecord;
-    return { version: 1, subject: session.subject, revision: session.revision, base: session.confirmed, latest: session.latest.workspace, sent: session.sent, lastSavedAt: session.lastSavedAt };
+    const record = session.recoveryRecord ?? { version: 1, subject: session.subject, revision: session.revision, base: session.confirmed, latest: session.latest.workspace, sent: session.sent, lastSavedAt: session.lastSavedAt };
+    return session.copyAttempt ? { ...record, copyAttempt: session.copyAttempt } : record;
   }
   function backup(session) {
     if (!draftStore || !session.loaded || !active(session) || session.invalidDraft) return;
@@ -133,6 +134,10 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
         if (!Number.isSafeInteger(value.sent.revision) || value.sent.revision !== value.revision) throw new Error('无效草稿版本');
         sent = { workspace: validateWorkspace(value.sent.workspace), revision: value.sent.revision };
       }
+      if (value.copyAttempt != null) {
+        const {id,sourceId,name,updatedAt} = value.copyAttempt;
+        session.copyAttempt = {id,sourceId,name,updatedAt};
+      }
       session.backupAvailable = true;
       return { version: 1, subject: session.subject, revision: value.revision, base, latest, sent, lastSavedAt: typeof value.lastSavedAt === 'string' && Number.isFinite(Date.parse(value.lastSavedAt)) ? value.lastSavedAt : null };
     } catch { assertActive(session); session.invalidDraft = true; session.backupError = '未能读取此账号的标签页草稿，请保留原备份'; return null; }
@@ -143,7 +148,7 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     if (!previous) return;
     clearTimeout(previous.timer); stopRetry(previous);
     for (const controller of previous.controllers) controller.abort(cancelled());
-    previous.controllers.clear(); previous.latest = null; previous.confirmed = null; previous.sent = null; previous.recovery = null; previous.recoveryRecord = null; previous.error = null; previous.rejected = null;
+    previous.controllers.clear(); previous.review = null; previous.copyAttempt = null; previous.latest = null; previous.confirmed = null; previous.sent = null; previous.recovery = null; previous.recoveryRecord = null; previous.error = null; previous.rejected = null;
   }
   function scheduleRetry(session) {
     if (!active(session) || !session.loaded || !session.error?.retryable || session.retryCount >= retryDelays.length || !dirty(session)) return;
@@ -158,7 +163,7 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
   function fail(session, error) {
     if (!active(session)) throw cancelled();
     if (error.identityLost) {
-      const recovery = { subject: session.subject, hasPending: dirty(session), workspace: dirty(session) ? clone(session.latest.workspace) : null };
+      const recovery = { subject: session.subject, hasPending: dirty(session), workspace: dirty(session) ? clone(session.recovery ?? session.latest.workspace) : null };
       reset();
       try { onStatus('error', error.message, saveState()); } catch { /* Keep identity cleanup intact. */ }
       try { onIdentityLost(error, recovery); } catch { /* Callers still receive the error. */ }
@@ -254,6 +259,7 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     const session = {
       epoch, subject: account.subject, account: { authenticated: true, allowed: true, role: account.role, subject: account.subject },
       capabilities: { incremental: false, history: false, trash: false }, limits: {}, backupGeneration: 0, backupPending: false, backupTask: Promise.resolve(),
+      review: null, resolving: false, copyAttempt: null,
       loaded: false, revision: null, latest: null, confirmed: null, sent: null, rejected: null, sequence: 0,
       loading: null, drain: null, saving: false, timer: null, error: null, controllers: new Set(),
       retryTimer: null, retryAt: 0, retryCount: 0, lastSavedAt: null, backupAvailable: false, backupError: null, invalidDraft: false, recovered: false, recovery: null, recoveryRecord: null,
@@ -269,7 +275,7 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
         const draft = await readDraft(session); assertActive(session);
         if (draft) {
           const needsRecovery = !!draft.sent || !sameWorkspace(draft.latest, draft.base);
-          if (needsRecovery && !matchesBaseOrSent(loaded, draft.base, draft.revision, draft.sent)) {
+          if (session.copyAttempt || (needsRecovery && !matchesBaseOrSent(loaded, draft.base, draft.revision, draft.sent))) {
             session.recovery = draft.latest; session.recoveryRecord = draft; session.error = conflict();
           } else if (needsRecovery) {
             session.latest = { workspace: draft.latest, sequence: ++session.sequence };
@@ -440,21 +446,113 @@ export function createCloudWorkspace({ fetchImpl = globalThis.fetch, onStatus = 
     backup(session); emit(session, 'saved', '未应用的修改已放弃，已恢复上次确认保存的内容');
     return result(session);
   }
-  async function discardRecovery() {
+  // On reload the confirmed workspace is already remote. Identify local
+  // edits against the draft's own original base, never against that remote.
+  function conflictChanges() {
     const session = current;
+    if (!session?.loaded || !saveState(session).conflict) return null;
+    const base = session.recoveryRecord?.base ?? session.confirmed;
+    const draft = session.recovery ?? session.latest.workspace;
+    const changes = workspaceChanges(base, draft, textOf);
+    const removed = new Set(changes.deleteDocumentIds);
+    changes.deletedNames = base.documents.filter(item => removed.has(item.id)).map(item => item.name);
+    if (changes.templates) {
+      const old = new Map(base.templates.map(item => [item.id,item]));
+      changes.templateChanges = [];
+      for (const item of draft.templates) {
+        if (!old.has(item.id) || !sameValue(item,old.get(item.id))) changes.templateChanges.push('修改模板「'+item.name+'」');
+        old.delete(item.id);
+      }
+      for (const item of old.values()) changes.templateChanges.push('删除模板「'+item.name+'」');
+    }
+    return clone(changes);
+  }
+  function assertCanResolve(session) {
     if (!session?.loaded) throw new CloudWorkspaceError('workspace_not_loaded', '工作区尚未加载');
-    if (session.saving || session.drain) throw new CloudWorkspaceError('save_in_progress', '请等待保存结束');
-    if (!session.recovery && session.error?.code !== 'revision_conflict') return result(session);
-    let remote;
-    try { remote = readEnvelope(await request(session, 'GET')); assertActive(session); }
-    catch (error) { if (error.identityLost) return fail(session, error); throw error; }
+    if (session.saving || session.drain || session.resolving) throw new CloudWorkspaceError('save_in_progress', '请等待保存结束');
+  }
+  function finishResolution(session, remote, copyId = null) {
+    assertActive(session);
     clearTimeout(session.timer); stopRetry(session); adoptBase(session, remote);
     session.latest = { workspace: remote.workspace, sequence: ++session.sequence };
     session.sent = null; session.recovery = null; session.recoveryRecord = null; session.error = null; session.recovered = false;
-    backup(session); emit(session, 'saved', '已采用云端版本'); return result(session);
+    session.review = null; session.copyAttempt = null; session.rejected = null; session.retryCount = 0;
+    if (copyId) session.lastSavedAt = new Date().toISOString();
+    backup(session); emit(session, 'saved', copyId ? '已保留云端原件并另存草稿' : '已采用云端版本');
+    return Object.assign(result(session), copyId ? {copyId} : {});
+  }
+  async function previewConflict() {
+    const session = current;
+    assertCanResolve(session);
+    const draft = singleChangedDocument(conflictChanges());
+    if (!draft) throw new CloudWorkspaceError('multiple_changes', '请先下载完整空间备份');
+    // No view can write a workspace supplied by the caller. A new review,
+    // an account reset or a discard invalidates the previous opaque token.
+    const token = {};
+    session.review = {token};
+    let remote;
+    try { remote = readEnvelope(await request(session, 'GET')); assertActive(session); }
+    catch (error) { if (error.identityLost) return fail(session, error); throw error; }
+    if (session.review?.token !== token) throw cancelled();
+    if (remote.revision < session.revision) throw invalidResponse();
+    const original = remote.workspace.documents.find(item => item.id === draft.id) ?? null;
+    const view = {token, draft, original:clone(original), revision:remote.revision};
+    try {
+      const plan = prepareConflictCopy(remote.workspace, draft, session.copyAttempt);
+      session.review = {token, remote, ...plan};
+      return {...view, name:plan.attempt.name, exists:plan.exists};
+    } catch (error) {
+      session.review = null;
+      return {...view, blocked:error.message};
+    }
+  }
+  async function saveConflictCopy(token) {
+    const session = current;
+    assertCanResolve(session);
+    const review = session.review;
+    if (!review?.remote || token !== review.token || !saveState(session).conflict) {
+      throw new CloudWorkspaceError('review_expired', '版本已变化，请重新核对');
+    }
+    session.resolving = true; session.review = null;
+    const {remote, candidate, attempt, exists} = review;
+    try {
+      if (exists) {
+        // The existing copy may itself have been edited since this preview.
+        const latest = readEnvelope(await request(session, 'GET')); assertActive(session);
+        if (latest.revision !== remote.revision || !sameWorkspace(latest.workspace, remote.workspace)) {
+          throw new CloudWorkspaceError('review_expired', '副本所在空间又有修改，请重新核对');
+        }
+        return finishResolution(session, latest, attempt.id);
+      }
+      // Persist the exact copy identity before the CAS. If the response is
+      // lost, checking the same ID after reload cannot create a second copy.
+      session.copyAttempt = attempt;
+      backup(session); await awaitBackup(); assertActive(session);
+      if (draftStore && !session.backupAvailable) throw new CloudWorkspaceError('recovery_unavailable', '无法写入标签页恢复记录，请先下载草稿');
+      const saved = await writeWorkspace(session, candidate, remote.revision, remote.workspace);
+      assertActive(session);
+      if (saved.revision !== remote.revision + 1 || !sameWorkspace(saved.workspace, candidate)) throw invalidResponse();
+      return finishResolution(session, saved, attempt.id);
+    } catch (error) {
+      if (error.identityLost) return fail(session, error);
+      if (error.code === 'revision_conflict') throw new CloudWorkspaceError('review_expired', '预览后云端又有修改，请重新核对后再另存');
+      throw error;
+    } finally { session.resolving = false; }
+  }
+  async function discardRecovery() {
+    const session = current;
+    assertCanResolve(session);
+    if (!saveState(session).conflict) return result(session);
+    session.review = null; session.resolving = true;
+    try {
+      const remote = readEnvelope(await request(session, 'GET')); assertActive(session);
+      if (remote.revision < session.revision) throw invalidResponse();
+      return finishResolution(session, remote);
+    } catch (error) { if (error.identityLost) return fail(session, error); throw error; }
+    finally { session.resolving = false; }
   }
   return {
-    load, enqueue, enqueueDocument, flush, retry, refresh, reset, discardRecovery, discardRejected, awaitBackup,
+    load, conflictChanges, previewConflict, saveConflictCopy, enqueue, enqueueDocument, flush, retry, refresh, reset, discardRecovery, discardRejected, awaitBackup,
     getCapabilities: () => ({ incremental: false, history: false, trash: false, ...current?.capabilities }),
     getLimits: () => ({ ...current?.limits }),
     getSnapshot: () => current?.latest ? clone(current.latest.workspace) : null,

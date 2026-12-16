@@ -58,7 +58,9 @@ body.dashboard-active .document-bar, body.dashboard-active .workspace, body.dash
 .dash-menu-panel > button:hover:not(:disabled) { color: #5264d9; background: #f2f4fd; }
 .dash-menu-panel > button.is-danger { color: #af5656; }
 .dash-menu-panel > button.is-danger:hover { background: #fcf3f2; }
-.dash-create .dash-menu-panel { width: 234px; }
+.dash-create .dash-menu-panel { width: 234px; max-height: min(420px, 64dvh); overflow: auto; }
+.dash-create .dash-import { border-top: 1px solid #ecedf5; }
+.dash-empty-actions { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; }
 .dash-create .dash-menu-panel > button { padding: 12px; }
 .dash-create .dash-menu-panel svg { width: 23px; height: 23px; flex-basis: 23px; color: #7785d0; }
 .dash-create .dash-menu-panel strong { display: block; font-size: 13px; font-weight: 550; }

@@ -1,7 +1,10 @@
 import { createDiagram, createNode, createEdge, validateDiagram, SHAPES, isContainerShape } from './model.js';
 import { buildOutlineIndex, layoutOutline } from './outline-model.js';
 import { Inflate, strFromU8 } from './vendor-compression.js';
-const xml=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&apos;'}[c]));
+// XML parsers normalize literal attribute whitespace before returning values.
+const xml = value => String(value ?? '').replace(/[&<>"'\t\r\n]/g, c => ({
+  '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&apos;', '\t':'&#9;', '\n':'&#10;', '\r':'&#13;'
+})[c]);
 const decode=value=>value.replace(/&(#x[0-9a-f]+|#\d+|amp|lt|gt|quot|apos|nbsp);/gi,(_,n)=>{if(n[0]==='#'){const point=parseInt(n.slice(n[1]?.toLowerCase()==='x'?2:1),n[1]?.toLowerCase()==='x'?16:10);return point>0&&point<=0x10ffff?String.fromCodePoint(point):'';}return {amp:'&',lt:'<',gt:'>',quot:'"',apos:"'",nbsp:' '}[n.toLowerCase()];});
 const label=value=>decode(String(value||'').replace(/<br\s*\/?\s*>|<\/div>|<\/p>/gi,'\n').replace(/<[^>]*>/g,'')).trim();
 const elements=(node,name)=>Array.from(node.getElementsByTagName(name));
@@ -66,11 +69,32 @@ export function exportDrawio(input){const doc=validateDiagram(input),byId=new Ma
   const edges=doc.edges.map((e,i)=>{const exit=SIDE[e.sourceSide],entry=SIDE[e.targetSide],style=`${e.route==='curve'?'curved=1':e.route==='orthogonal'?'edgeStyle=orthogonalEdgeStyle':'edgeStyle=none'};html=0;strokeColor=${e.color};strokeWidth=${e.lineWidth};dashed=${e.style==='solid'?0:1};startArrow=${e.startArrow==='auto'?'none':arrows[e.startArrow]||'none'};endArrow=${e.endArrow==='auto'?(doc.kind==='mind'?'none':'classic'):arrows[e.endArrow]||'none'};exitX=${exit[0]};exitY=${exit[1]};entryX=${entry[0]};entryY=${entry[1]};jumpStyle=${e.lineJump?'arc':'none'};`;return `<mxCell id="edge-${i}" value="${xml(e.label)}" style="${xml(style)}" edge="1" source="${cellIds.get(e.source)}" target="${cellIds.get(e.target)}" parent="1"><mxGeometry relative="1" as="geometry">${e.waypoints?.length?`<Array as="points">${e.waypoints.map(p=>`<mxPoint x="${p.x}" y="${p.y}"/>`).join('')}</Array>`:''}<mxPoint x="${e.labelOffsetX||0}" y="${e.labelOffsetY||0}" as="offset"/></mxGeometry></mxCell>`;}).join('');
   return `<?xml version="1.0" encoding="UTF-8"?><mxfile host="Flowline"><diagram name="${xml(doc.name)}"><mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>${nodes}${edges}</root></mxGraphModel></diagram></mxfile>`;
 }
-export function importMarkdown(text,name='导入的大纲'){
-  if(text.length>1000000)throw new Error('大纲超过 100 万字符，请拆分后导入');const doc=createDiagram('blank-mind');doc.nodes=[];doc.edges=[];doc.name=name.replace(/\.(md|txt)$/i,'').slice(0,120)||'导入的大纲';const stack=[];let headingBase=null;
-  for(const raw of text.split(/\r?\n/)){if(!raw.trim())continue;const heading=raw.match(/^(#{1,6})\s+(.+)$/);const bullet=raw.match(/^(\s*)(?:[-*+]\s+|\d+[.)]\s+)?(.+)$/);let depth,value;
-    if(heading){headingBase??=heading[1].length;depth=Math.max(0,heading[1].length-headingBase);value=heading[2];}else{depth=Math.floor(bullet[1].replace(/\t/g,'  ').length/2)+(headingBase!==null?1:0);value=bullet[2];}
-    if(value.length>4000)throw new Error('大纲中有一行超过 4000 字符，请拆分后导入');depth=Math.min(depth,stack.length);const node=createNode('round',0,0,{label:value.replace(/\\(\\|n)/g,(_,c)=>c==='n'?'\n':'\\').slice(0,4000)});doc.nodes.push(node);if(depth&&stack[depth-1])doc.edges.push(createEdge(stack[depth-1].id,node.id,{sourceSide:'right',targetSide:'left',route:'curve',endArrow:'none'}));stack[depth]=node;stack.length=depth+1;if(doc.nodes.length>1000)throw new Error('大纲超过 1000 个主题，请拆分后导入');}
-  if(!doc.nodes.length)throw new Error('大纲中没有可导入的内容');return {documents:[validateDiagram(layoutOutline(doc))],warnings:['按缩进层级转换为思维导图；正文每个非空行作为一个主题。']};
+export function importMarkdown(text, name = '导入的大纲') {
+  if (text.length > 1000000) throw new Error('大纲超过 100 万字符，请拆分后导入');
+  const doc = createDiagram('blank-mind');
+  doc.nodes = []; doc.edges = [];
+  doc.name = name.replace(/\.(md|txt)$/i, '').slice(0,120) || '导入的大纲';
+  // A heading always ends the preceding list. Skipped heading levels must
+  // never borrow a parent from that list or from a previous section.
+  const headings = [], items = [];
+  for (const raw of text.split(/\r?\n/)) {
+    if (!raw.trim()) continue;
+    const heading = raw.match(/^(#{1,6})\s+(.+)$/);
+    const list = heading ? headings : items;
+    const line = heading || raw.match(/^(\s*)(?:[-*+]\s+|\d+[.)]\s+)?(.+)$/);
+    const depth = heading ? line[1].length : line[1].replace(/\t/g, '  ').length;
+    if (heading) items.length = 0;
+    while (list.length && list.at(-1).depth >= depth) list.pop();
+    const parent = list.at(-1) || headings.at(-1);
+    const label = line[2].replace(/\\(\\|n)/g, (_,c) => c === 'n' ? '\n' : '\\');
+    if (label.length > 4000) throw new Error('大纲中有一行超过 4000 字符，请拆分后导入');
+    const node = createNode('round', 0, 0, { label });
+    doc.nodes.push(node);
+    if (parent) doc.edges.push(createEdge(parent.id, node.id, {sourceSide:'right',targetSide:'left',route:'curve',endArrow:'none'}));
+    list.push({depth, id:node.id});
+    if (doc.nodes.length > 1000) throw new Error('大纲超过 1000 个主题，请拆分后导入');
+  }
+  if (!doc.nodes.length) throw new Error('大纲中没有可导入的内容');
+  return {documents:[validateDiagram(layoutOutline(doc))],warnings:['列表归入所在标题，缩进表示子主题。正文每个非空行作为一个主题。']};
 }
 export function exportMarkdown(doc){const index=buildOutlineIndex(doc);if(!index.valid)throw new Error('Markdown 导出需要无循环、单一父主题的思维导图');return index.rows.map(row=>'  '.repeat(row.depth)+'- '+row.node.label.replace(/\\/g,'\\\\').replace(/\n/g,'\\n')).join('\n')+'\n';}

@@ -333,7 +333,8 @@ dialog.compact { width: min(440px, calc(100vw - 40px)); }
 .save-summary time { display: block; font-size: 12px; color: #98a1b1; margin-top: 7px; }
 .save-recovery-note { margin-top: 16px; font-size: 13px; line-height: 1.7; color: #7e899c; }
 #save-panel .save-panel-actions { justify-content: flex-end; margin-top: 26px; }
-#workspace-lock .button + .button { margin-top: 12px; }
+#workspace-lock .button + .button { margin-top: 0; }
+#workspace-lock > p { max-width: min(460px, 90vw); overflow-wrap: anywhere; line-height: 1.65; text-align: center; }
 .field { font-size: 12px; line-height: 1.6; color: #66738b; }
 .field > input, .field > textarea, .field > select { display: block; margin-top: 7px; }
 #node-label { display: block; width: 100%; resize: vertical; min-height: 60px; max-height: 250px; padding: 9px 10px; font-size: 14px; line-height: 1.5; color: var(--ink); background: white; border: 1px solid #e0e4ee; border-radius: var(--control-radius); }

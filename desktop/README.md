@@ -1,16 +1,16 @@
-# Flowline 1.5.0 桌面版
+# Flowline 1.6.0 桌面版
 
-从 [GitHub 发布页](https://github.com/xiaankang/flowline/releases/latest) 选择对应文件。下表以 v1.5.0 为例，请核对下载页版本号。桌面版自带运行环境，不需要安装 Docker 或 Node.js。
+从 [GitHub 发布页](https://github.com/xiaankang/flowline/releases/latest) 选择对应文件。下表以 v1.6.0 为例，请核对下载页版本号。桌面版自带运行环境，不需要安装 Docker 或 Node.js。
 
 | 电脑 | 选择文件 | 安装方法 |
 | --- | --- | --- |
-| Windows x64 | `Flowline-1.5.0-Windows-x64-Setup.exe` | 双击安装，在开始菜单中打开 Flowline |
-| Mac，Apple 芯片（M 系列） | `Flowline-1.5.0-macOS-arm64.dmg` | 打开磁盘映像，将 Flowline 拖入「应用程序」 |
-| Mac，Intel 处理器 | `Flowline-1.5.0-macOS-x64.dmg` | 同上 |
+| Windows x64 | `Flowline-1.6.0-Windows-x64-Setup.exe` | 双击安装，在开始菜单中打开 Flowline |
+| Mac，Apple 芯片（M 系列） | `Flowline-1.6.0-macOS-arm64.dmg` | 打开磁盘映像，将 Flowline 拖入「应用程序」 |
+| Mac，Intel 处理器 | `Flowline-1.6.0-macOS-x64.dmg` | 同上 |
 
 在「关于本机」中查看 Mac 芯片类型。每个安装包旁的 `.sha256` 是校验文件。两个 Mac 包均使用临时签名，未经 Apple 公证。Windows 包未签名。系统可能提示无法验证开发者或阻止运行。请核对文件来源和 SHA-256，并遵守所在组织的应用安装要求。
 
-在下载目录校验时，Windows 用 PowerShell 执行 `Get-FileHash .\Flowline-1.5.0-Windows-x64-Setup.exe -Algorithm SHA256`，与同名 `.sha256` 文件中的摘要逐位比较。Mac 用终端执行 `shasum -a 256 -c Flowline-1.5.0-macOS-arm64.dmg.sha256`，Intel 机型请将 `arm64` 换成 `x64`。校验失败请停止安装。
+在下载目录校验时，Windows 用 PowerShell 执行 `Get-FileHash .\Flowline-1.6.0-Windows-x64-Setup.exe -Algorithm SHA256`，与同名 `.sha256` 文件中的摘要逐位比较。Mac 用终端执行 `shasum -a 256 -c Flowline-1.6.0-macOS-arm64.dmg.sha256`，Intel 机型请将 `arm64` 换成 `x64`。校验失败请停止安装。
 
 ## 首次使用
 
@@ -22,13 +22,13 @@
 
 ## 升级桌面版
 
-从 v1.4.0 升级时，先确认作品已保存，导出备份后完全退出应用，再用相同系统账号安装新版。首次打开时核对原作品和旧协作副本。重新安装时请保留本机数据目录。
+从旧版升级时，先确认作品已保存，导出备份后完全退出应用，再用相同系统账号安装新版。首次打开时核对原作品和旧协作副本。重新安装时请保留本机数据目录。
 
 ## 从本机作品开始团队协作
 
 1. 在本机工作台打开作品，点击「协作 → 导出 JSON 文件」。旧版创建的协作副本可通过「协作 → 查看本机协作副本」找回并导出。
 2. 点击「协作 → 连接团队服务器」，在独立窗口输入团队网址并登录。也可以从「文件」菜单连接。此步骤不会上传作品。
-3. 在团队窗口导入 JSON 文件，点击「协作 → 创建并邀请」。之后请在团队窗口编辑共享副本，本机原件与团队副本不会相互覆盖。
+3. 在团队窗口的工作台点击「新建作品 → 导入文件」，选择 JSON，然后点击「协作 → 创建并邀请」。之后请在团队窗口编辑共享副本，本机原件与团队副本不会相互覆盖。
 
 ## 无法启动时
 

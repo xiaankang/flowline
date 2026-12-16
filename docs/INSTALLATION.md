@@ -10,12 +10,12 @@
 
 1. 安装 Docker Desktop，或 Docker Engine 与 Compose **2.24.4 以上**。
 2. 打开 [GitHub Releases](https://github.com/xiaankang/flowline/releases/latest)，下载安装包及同名 `.sha256` 文件。Apple Silicon 和 ARM Linux 选择 `linux-arm64`；Intel / AMD 选择 `linux-amd64`。macOS 通过 Docker 的 Linux 容器运行。
-3. 在下载目录校验并解压。以下以 v1.5.0、ARM 为例，命令中的版本号须与所下载的文件一致。
+3. 在下载目录校验并解压。以下以 v1.6.0、ARM 为例，命令中的版本号须与所下载的文件一致。
 
    ```sh
-   shasum -a 256 -c flowline-v1.5.0-linux-arm64.tar.gz.sha256
-   tar -xzf flowline-v1.5.0-linux-arm64.tar.gz
-   cd flowline-v1.5.0-linux-arm64
+   shasum -a 256 -c flowline-v1.6.0-linux-arm64.tar.gz.sha256
+   tar -xzf flowline-v1.6.0-linux-arm64.tar.gz
+   cd flowline-v1.6.0-linux-arm64
    sh flowline.sh install
    ```
 
