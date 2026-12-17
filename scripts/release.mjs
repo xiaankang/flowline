@@ -7,21 +7,40 @@ const SHA = /^[a-f0-9]{40}$/;
 const title = message => typeof message === 'string' ? message.split(/\r?\n/, 1)[0] : '';
 const refuse = message => { throw new Error(`Refusing release: ${message}`); };
 
+export function releaseScope(version) {
+  const parts = typeof version === 'string' && VERSION.exec(version);
+  if (!parts) refuse('package version must be a stable semantic version');
+  const [, major, minor, patch] = parts;
+  return major !== '0' && minor === '0' && patch === '0' ? 'full' : 'docker';
+}
+
 /** A release is an explicit, versioned main-branch push, never a PR or manual run. */
 export function releasePlan({ env, event, packageJson, changelog }) {
   if (env.GITHUB_ACTIONS !== 'true' || env.GITHUB_EVENT_NAME !== 'push' || env.GITHUB_REF !== 'refs/heads/main' || event?.ref !== 'refs/heads/main' || event.deleted) refuse('only a main-branch push may publish');
   const repository = env.GITHUB_REPOSITORY, sha = env.GITHUB_SHA, version = packageJson?.version;
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository || '') || event.repository?.full_name !== repository || event.repository?.default_branch !== 'main') refuse('repository does not match the push');
   if (!SHA.test(sha || '') || event.after !== sha || event.head_commit?.id !== sha) refuse('push does not identify the tested commit');
-  if (typeof version !== 'string' || !VERSION.test(version)) refuse('package version must be a stable semantic version');
+  const scope = releaseScope(version);
   const tag = `v${version}`, commitTitle = `release: ${tag}`;
   if (title(event.head_commit?.message) !== commitTitle) refuse('commit title must exactly match package version');
   const sections = [...String(changelog).matchAll(/^## ([^\r\n]+)\r?$/gm)];
   const newest = sections[0], headingVersion = newest?.[1].match(/^((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:[ \t].*)?$/)?.[1];
   if (headingVersion !== version) refuse('newest CHANGELOG section must match package version');
-  const body = String(changelog).slice(newest.index, sections[1]?.index ?? undefined).trim();
-  if (!body.slice(newest[0].length).trim()) refuse('release notes must not be empty');
-  return Object.freeze({ repository, sha, version, tag, commitTitle, name: `Flowline ${tag}`, body });
+  const notes = String(changelog).slice(newest.index, sections[1]?.index ?? undefined).trim();
+  if (!notes.slice(newest[0].length).trim()) refuse('release notes must not be empty');
+  const body = scope === 'full' ? notes : notes +
+    `\n\n本版仅提供 Linux Docker 部署包（amd64、arm64）。[下载 Windows 和 macOS 桌面版](https://github.com/${repository}/blob/main/desktop/README.md)`;
+  return Object.freeze({ repository, sha, version, scope, tag, commitTitle, name: `Flowline ${tag}`, body });
+}
+
+export async function readReleasePlan(env = process.env) {
+  if (!env.GITHUB_EVENT_PATH) refuse('GitHub push event is missing');
+  const [event, packageJson, changelog] = await Promise.all([
+    readFile(env.GITHUB_EVENT_PATH, 'utf8').then(JSON.parse),
+    readFile(new URL('../package.json', import.meta.url), 'utf8').then(JSON.parse),
+    readFile(new URL('../CHANGELOG.md', import.meta.url), 'utf8'),
+  ]);
+  return releasePlan({ env, event, packageJson, changelog });
 }
 
 /** Publish only after the CI job has passed. All writes are create-only. */
@@ -100,14 +119,8 @@ export async function publishRelease(plan, { token, fetchImpl = fetch } = {}) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    if (!process.env.GITHUB_EVENT_PATH) refuse('GitHub push event is missing');
-    const [event, packageJson, changelog] = await Promise.all([
-      readFile(process.env.GITHUB_EVENT_PATH, 'utf8').then(JSON.parse),
-      readFile(new URL('../package.json', import.meta.url), 'utf8').then(JSON.parse),
-      readFile(new URL('../CHANGELOG.md', import.meta.url), 'utf8'),
-    ]);
-    const plan = releasePlan({ env: process.env, event, packageJson, changelog });
-    const result = await publishRelease(plan, { token: process.env.GITHUB_TOKEN });
-    console.log(`${result.created ? 'Published' : 'Verified existing'} ${result.tag} at ${result.sha}: ${result.url}`);
+    if (process.argv.length !== 3 || process.argv[2] !== '--plan') refuse('expected --plan');
+    const plan = await readReleasePlan();
+    console.log('scope=' + plan.scope);
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

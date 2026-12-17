@@ -13,21 +13,21 @@ import { releaseAssets, uploadReleaseAssets } from '../scripts/publish-release-a
 const sha = 'a'.repeat(40), version = '1.3.2';
 async function temporary(t) { const dir = await mkdtemp(path.join(os.tmpdir(), 'flowline-release-test-')); t.after(() => rm(dir, { recursive: true, force: true })); return dir; }
 const archiveFiles = ['VERSION', 'REVISION', 'PLATFORM', 'IMAGE_FINGERPRINT', 'flowline.sh', 'compose.yaml', 'image.tar.gz'];
-async function packFixture(dir, arch, { checksumMembers = true, duplicate = false } = {}) {
-  const { name } = releaseIdentity(version, sha, arch), folder = path.join(dir, name), archive = name + '.tar.gz';
+async function packFixture(dir, arch, { checksumMembers = true, duplicate = false, releaseVersion = version } = {}) {
+  const { name } = releaseIdentity(releaseVersion, sha, arch), folder = path.join(dir, name), archive = name + '.tar.gz';
   if (checksumMembers) await writeFile(path.join(folder, 'SHA256SUMS'), (await Promise.all(archiveFiles.map(async file => `${await sha256(path.join(folder, file))}  ${file}\n`))).join(''));
   const tar = spawnSync('tar', ['-czf', path.join(dir, archive), '-C', dir, name, ...(duplicate ? [name + '/VERSION'] : [])], { encoding: 'utf8' });
   assert.equal(tar.status, 0, tar.stderr);
   await writeFile(path.join(dir, archive + '.sha256'), `${await sha256(path.join(dir, archive))}  ${archive}\n`);
 }
-async function fixture(t) {
+async function fixture(t, releaseVersion = version) {
   const dir = await temporary(t);
   for (const arch of ['amd64', 'arm64']) {
-    const { name } = releaseIdentity(version, sha, arch), folder = path.join(dir, name);
+    const { name } = releaseIdentity(releaseVersion, sha, arch), folder = path.join(dir, name);
     await mkdir(folder);
-    const values = { VERSION: version, REVISION: sha, PLATFORM: arch, IMAGE_FINGERPRINT: 'sha256:' + 'c'.repeat(64), 'flowline.sh': '#!/bin/sh\nexit 0', 'compose.yaml': 'services: {}', 'image.tar.gz': 'synthetic image for archive validation' };
+    const values = { VERSION: releaseVersion, REVISION: sha, PLATFORM: arch, IMAGE_FINGERPRINT: 'sha256:' + 'c'.repeat(64), 'flowline.sh': '#!/bin/sh\nexit 0', 'compose.yaml': 'services: {}', 'image.tar.gz': 'synthetic image for archive validation' };
     for (const [file, value] of Object.entries(values)) await writeFile(path.join(folder, file), value + '\n');
-    await packFixture(dir, arch);
+    await packFixture(dir, arch, { releaseVersion });
   }
   return dir;
 }
@@ -117,18 +117,19 @@ test('archive inventory rejects extra paths, duplicate members and links without
   await assert.rejects(releaseAssets(dir, version, sha), /regular files/);
   assert.equal(await readFile(protectedFile, 'utf8'), 'untouched');
 });
-test('asset publication is idempotent, read back and never overwrites a mismatch', async t => {
-  const dir = await fixture(t), assets = await releaseAssets(dir, version, sha);
-  const plan = { repository: 'example/flowline', sha, version, tag: 'v1.3.2', name: 'Flowline v1.3.2', body: 'Release notes', commitTitle: 'release: v1.3.2' };
+for (const [version, count] of [['1.8.0', 4], ['2.0.1', 4], ['2.0.0', 10]]) test(`v${version} publishes exactly ${count} assets, verifies retries and never overwrites`, async t => {
+  const dir = await fixture(t, version), assets = await releaseAssets(dir, version, sha);
+  const tag = 'v' + version;
+  const plan = { repository: 'example/flowline', sha, version, tag, name: 'Flowline ' + tag, body: 'Release notes', commitTitle: 'release: ' + tag };
   const release = { id: 42, target_commitish: sha, tag_name: plan.tag, name: plan.name, body: plan.body, draft: false, prerelease: false };
   let posted = 0;
   const published = [];
   const fetchImpl = async (url, options = {}) => {
     const route = new URL(url).pathname;
     if (route.endsWith('/git/ref/heads/main')) return Response.json({ ref: 'refs/heads/main', object: { type: 'commit', sha } });
-    if (route.endsWith('/git/ref/tags/v1.3.2')) return Response.json({ ref: 'refs/tags/v1.3.2', object: { type: 'commit', sha } });
+    if (route.endsWith('/git/ref/tags/' + tag)) return Response.json({ ref: 'refs/tags/' + tag, object: { type: 'commit', sha } });
     if (route.endsWith('/commits/' + sha)) return Response.json({ sha, commit: { message: plan.commitTitle } });
-    if (route.endsWith('/releases/tags/v1.3.2')) return Response.json(release);
+    if (route.endsWith('/releases/tags/' + tag)) return Response.json(release);
     if (options.method === 'POST') {
       posted++;
       const name = new URL(url).searchParams.get('name'), expected = assets.find(asset => asset.name === name);
@@ -139,20 +140,33 @@ test('asset publication is idempotent, read back and never overwrites a mismatch
     if (route.endsWith('/releases/42/assets')) return Response.json(published);
     throw new Error('Unexpected GitHub request');
   };
-  await assert.rejects(uploadReleaseAssets(plan, dir, { token: 'test-token', fetchImpl: () => { throw new Error('premature request'); } }), /ENOENT/);
-  for (const name of installerNames(version)) {
-    await writeFile(path.join(dir, name), 'test');
-    await truncate(path.join(dir, name), 10_000_000);
-    await recordInstaller(dir, name, version, sha);
+  const options = { token: 'test-token', fetchImpl };
+  const offline = { token: 'test-token', fetchImpl: () => { throw new Error('premature request'); } };
+  await assert.rejects(uploadReleaseAssets({ ...plan, scope: count === 10 ? 'docker' : 'full' }, dir, offline), /scope/);
+  if (count === 10) {
+    await assert.rejects(uploadReleaseAssets(plan, dir, offline), /ENOENT/);
+    for (const name of installerNames(version)) {
+      await writeFile(path.join(dir, name), 'test');
+      await truncate(path.join(dir, name), 10_000_000);
+      await recordInstaller(dir, name, version, sha);
+    }
+    assets.push(...await desktopAssets(dir, version, sha));
+  } else if (version === '2.0.1') {
+    // An old or partial installer in the download directory must never get picked up.
+    await writeFile(path.join(dir, installerNames(version)[0]), 'stale');
   }
-  assets.push(...await desktopAssets(dir, version, sha));
-  assert.equal((await uploadReleaseAssets(plan, dir, { token: 'test-token', fetchImpl })).length, 10);
-  assert.equal(posted, 10);
-  await uploadReleaseAssets(plan, dir, { token: 'test-token', fetchImpl });
-  assert.equal(posted, 10);
-  published[4].digest = 'sha256:' + '0'.repeat(64);
-  await assert.rejects(uploadReleaseAssets(plan, dir, { token: 'test-token', fetchImpl }), /refusing to overwrite/);
-  assert.equal(posted, 10);
+  const uploaded = await uploadReleaseAssets(plan, dir, options);
+  assert.equal(uploaded.length, count);
+  assert.equal(posted, count);
+  assert.deepEqual(published.map(item => item.name), assets.map(item => item.name));
+  await uploadReleaseAssets(plan, dir, options);
+  assert.equal(posted, count);
+  published.push({ name: 'unplanned.zip' });
+  await assert.rejects(uploadReleaseAssets(plan, dir, options), /Unexpected release asset/);
+  published.pop();
+  published.at(-1).digest = 'sha256:' + '0'.repeat(64);
+  await assert.rejects(uploadReleaseAssets(plan, dir, options), /refusing to overwrite/);
+  assert.equal(posted, count);
 });
 
 async function installer(t, env = {}) {

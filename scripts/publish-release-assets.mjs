@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { releaseIdentity, sha256 } from './package-release.mjs';
-import { releasePlan, publishRelease } from './release.mjs';
+import { readReleasePlan, releaseScope, publishRelease } from './release.mjs';
 
 const bundleFiles = ['VERSION', 'REVISION', 'PLATFORM', 'IMAGE_FINGERPRINT', 'flowline.sh', 'compose.yaml', 'image.tar.gz'];
 
@@ -82,8 +82,10 @@ export async function releaseAssets(directory, version, revision) {
   return assets;
 }
 export async function uploadReleaseAssets(plan, directory, { token, fetchImpl = fetch } = {}) {
+  const scope = releaseScope(plan.version);
+  if (plan.scope !== undefined && plan.scope !== scope) throw new Error('Release scope does not match its version');
   const assets = await releaseAssets(directory, plan.version, plan.sha);
-  assets.push(...await desktopAssets(directory, plan.version, plan.sha));
+  if (scope === 'full') assets.push(...await desktopAssets(directory, plan.version, plan.sha));
   // Reuse the create-only publisher's commit, tag, notes and main-branch checks.
   await publishRelease(plan, { token, fetchImpl });
   const base = `https://api.github.com/repos/${plan.repository}`;
@@ -98,7 +100,7 @@ export async function uploadReleaseAssets(plan, directory, { token, fetchImpl = 
   const release = await request(`${base}/releases/tags/${plan.tag}`);
   if (!Number.isSafeInteger(release.id) || release.target_commitish !== plan.sha || release.draft || release.prerelease) throw new Error('Release changed before asset upload');
   const listed = await request(`${base}/releases/${release.id}/assets?per_page=100`);
-  if (!Array.isArray(listed) || listed.length >= 100) throw new Error('Unexpected release asset list');
+  if (!Array.isArray(listed) || listed.length > assets.length || listed.some(item => !assets.some(asset => asset.name === item?.name))) throw new Error('Unexpected release asset list');
   const matches = (actual, expected) => actual?.name === expected.name && actual.state === 'uploaded' && actual.size === expected.size && actual.digest === expected.digest;
   for (const expected of assets) {
     const existing = listed.filter(item => item.name === expected.name);
@@ -112,12 +114,13 @@ export async function uploadReleaseAssets(plan, directory, { token, fetchImpl = 
     if (!matches(created, expected)) throw new Error('Uploaded asset could not be verified: ' + expected.name);
   }
   const final = await request(`${base}/releases/${release.id}/assets?per_page=100`);
-  if (!Array.isArray(final) || !assets.every(expected => final.filter(actual => matches(actual, expected)).length === 1)) throw new Error('Release asset readback failed');
+  if (!Array.isArray(final) || final.length !== assets.length || !assets.every(expected => final.filter(actual => matches(actual, expected)).length === 1)) throw new Error('Release asset readback failed');
   return assets.map(({ name, digest }) => ({ name, digest }));
 }
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const plan = releasePlan({ env: process.env, event: JSON.parse(await readFile(process.env.GITHUB_EVENT_PATH, 'utf8')), packageJson: JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8')), changelog: await readFile(new URL('../CHANGELOG.md', import.meta.url), 'utf8') });
+    const plan = await readReleasePlan();
+    if (plan.scope !== process.env.FLOWLINE_RELEASE_SCOPE) throw new Error('Release scope differs from the tested plan');
     const assets = await uploadReleaseAssets(plan, path.resolve('output/releases'), { token: process.env.GITHUB_TOKEN });
     console.log(JSON.stringify({ verifiedAssets: assets }, null, 2));
   } catch (error) { console.error(error.message); process.exitCode = 1; }

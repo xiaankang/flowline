@@ -15,6 +15,8 @@ concurrency:
 
 jobs:
   test:
+    outputs:
+      release_scope: ${{ steps.release_plan.outputs.scope }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -25,6 +27,11 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - name: Validate the release and select packages
+        id: release_plan
+        if: >-
+          github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')
+        run: node scripts/release.mjs --plan >> "$GITHUB_OUTPUT"
       - run: npm ci
       - run: npm run check
       - name: Prepare the isolated runtime configuration test image
@@ -78,8 +85,7 @@ jobs:
           retention-days: 7
 
   package:
-    if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')
+    if: needs.test.outputs.release_scope == 'docker' || needs.test.outputs.release_scope == 'full'
     needs: [test, browser]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
@@ -133,8 +139,7 @@ jobs:
         run: docker compose -p flowline-uat down -v --remove-orphans
 
   desktop:
-    if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')
+    if: needs.test.outputs.release_scope == 'full'
     needs: [test, browser]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 25
@@ -220,7 +225,11 @@ jobs:
 
   release:
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')
+      always() && !cancelled() &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v') &&
+      needs.test.result == 'success' && needs.browser.result == 'success' && needs.package.result == 'success' &&
+      ((needs.test.outputs.release_scope == 'docker' && needs.desktop.result == 'skipped') ||
+       (needs.test.outputs.release_scope == 'full' && needs.desktop.result == 'success'))
     needs: [test, browser, package, desktop]
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -239,7 +248,8 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: output/releases
-      - name: Check all five packages before publishing and verify uploaded assets
+      - name: Validate required packages and verify published assets
         env:
+          FLOWLINE_RELEASE_SCOPE: ${{ needs.test.outputs.release_scope }}
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/publish-release-assets.mjs

@@ -90,6 +90,18 @@ test('release intent requires stable version, exact main push identity and newes
   for (const mutate of cases) { const data = input(); mutate(data); assert.throws(() => releasePlan(data), /Refusing release/); }
 });
 
+test('only positive N.0.0 releases add desktop installers to the two Linux builds', () => {
+  for (const [version, scope] of [['1.0.0', 'full'], ['2.0.0', 'full'], ['10.0.0', 'full'], ['0.0.0', 'docker'], ['1.8.0', 'docker'], ['2.0.1', 'docker'], ['10.10.0', 'docker']]) {
+    const data = input();
+    data.packageJson.version = version;
+    data.event.head_commit.message = 'release: v' + version;
+    data.changelog = '## ' + version + '\n\n- Release notes';
+    const result = releasePlan(data);
+    assert.equal(result.scope, scope, version);
+    assert.equal(result.body.includes('https://github.com/example/flowline/blob/main/desktop/README.md'), scope === 'docker');
+  }
+});
+
 test('fresh release creates only the exact tested tag and release, then reads them back', async () => {
   const api = github(), result = await api.run();
   assert.deepEqual(result, { created: true, tag: 'v1.2.0', sha: SHA, url: 'https://github.com/example/flowline/releases/tag/v1.2.0' });
@@ -230,10 +242,19 @@ test('CI release privileges are confined to the successful main-push release job
   assert.doesNotMatch(testJob, /contents: write|GITHUB_TOKEN:/);
   // The expression contains a colon followed by a space. Keep it inside a
   // folded YAML block: a plain unquoted scalar is rejected before any CI job runs.
-  const condition = releaseJob.match(/^    if: >-\r?\n {6}([^\r\n]+)\r?\n/m);
-  assert.ok(condition, 'release condition must use a YAML folded block');
-  assert.equal(condition[1], "github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')");
+  const intent = "github.event_name == 'push' && github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v')";
+  assert.ok(testJob.includes('id: release_plan\n        if: >-\n          ' + intent));
+  assert.match(testJob, /release_scope: \$\{\{ steps\.release_plan\.outputs\.scope \}\}/);
+  assert.ok(testJob.includes('run: node scripts/release.mjs --plan >> "$GITHUB_OUTPUT"'));
+  assert.ok(testJob.includes("  package:\n    if: needs.test.outputs.release_scope == 'docker' || needs.test.outputs.release_scope == 'full'\n    needs: [test, browser]"));
+  assert.ok(testJob.includes("  desktop:\n    if: needs.test.outputs.release_scope == 'full'\n    needs: [test, browser]"));
+  const condition = releaseJob.split('    needs:')[0].trim().replace(/\s+/g, ' ');
+  assert.equal(condition, "if: >- always() && !cancelled() && " + intent +
+    " && needs.test.result == 'success' && needs.browser.result == 'success' && needs.package.result == 'success'" +
+    " && ((needs.test.outputs.release_scope == 'docker' && needs.desktop.result == 'skipped') ||" +
+    " (needs.test.outputs.release_scope == 'full' && needs.desktop.result == 'success'))");
   assert.match(releaseJob, /needs: \[test, browser, package, desktop\]/);
+  assert.ok(releaseJob.includes('FLOWLINE_RELEASE_SCOPE: ${{ needs.test.outputs.release_scope }}'));
   assert.match(releaseJob, /permissions:\n      contents: write/);
   assert.match(releaseJob, /ref: \$\{\{ github\.sha \}\}/);
   assert.match(releaseJob, /persist-credentials: false/);

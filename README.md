@@ -29,7 +29,7 @@ https://github.com/user-attachments/assets/281c120b-6c17-482c-8678-e013b6a95c07
 
 <div align="center">
 
-[下载宣传片（720p，5.9 MB）](https://github.com/xiaankang/flowline/raw/refs/heads/main/docs/media/flowline.mp4) · [下载安装](https://github.com/xiaankang/flowline/releases/latest) · [试试片中的三个可编辑案例](#examples)
+[下载宣传片（720p，5.9 MB）](https://github.com/xiaankang/flowline/raw/refs/heads/main/docs/media/flowline.mp4) · [下载安装](#quick-start) · [试试片中的三个可编辑案例](#examples)
 
 </div>
 
@@ -39,7 +39,7 @@ https://github.com/user-attachments/assets/281c120b-6c17-482c-8678-e013b6a95c07
 
 **从一段描述到一张能继续打磨的图。** 输入文字或粘贴大纲，让 AI 生成节点与连线；随后直接改字、拖动图形、调整连线和布局，保存后继续编辑，也可以邀请朋友一起完善。
 
-**v1.7.0** · 大图改字和移动时减少上传量，拖动分组时更新受影响的连线和跨线桥。从备份恢复后，点「查看清单」即可找到副本或用模板新建作品。[查看变化](CHANGELOG.md) · [下载已发布版本](https://github.com/xiaankang/flowline/releases/latest)
+**v1.7.0** · 大图改字和移动时减少上传量，拖动分组时更新受影响的连线和跨线桥。从备份恢复后，点「查看清单」即可找到副本或用模板新建作品。[查看变化](CHANGELOG.md) · [桌面版](desktop/README.md) · [最新 Docker 版](https://github.com/xiaankang/flowline/releases/latest)
 
 | 你现在想做什么 | 从这里开始 |
 | :--- | :--- |
@@ -143,9 +143,11 @@ https://github.com/user-attachments/assets/281c120b-6c17-482c-8678-e013b6a95c07
 
 ## 快速开始
 
+v1.7.0 之后，小版本和补丁版只提供 Linux Docker 部署包。Windows 和 macOS 安装包随 `2.0.0`、`3.0.0` 这样的大版本更新。
+
 ### 个人使用 · Windows 和 macOS
 
-在 [GitHub 下载页](https://github.com/xiaankang/flowline/releases/latest) 展开 **Assets**，选下面对应的安装包。桌面版自带运行环境，首次打开时直接创建本机账号。
+在 [桌面版 v1.7.0 下载页](https://github.com/xiaankang/flowline/releases/tag/v1.7.0) 展开 **Assets**，选下面对应的安装包。桌面版自带运行环境，首次打开时直接创建本机账号。
 
 | 电脑 | 文件名后缀 |
 | --- | --- |
@@ -157,7 +159,7 @@ Windows 包未签名，两个 Mac 包均未公证。请先核对来源，按[桌
 
 ### 团队自托管 · Docker
 
-从 [Release](https://github.com/xiaankang/flowline/releases/latest) 下载 Docker 部署包。Apple 芯片或 ARM 服务器选 `linux-arm64`，Intel / AMD 选 `linux-amd64`。需要 Docker Desktop 或 Docker Engine 和 **Compose v2.24.4+**，无需安装 Node.js。
+从 [最新发布页](https://github.com/xiaankang/flowline/releases/latest) 下载 Docker 部署包。Apple 芯片或 ARM 服务器选 `linux-arm64`，Intel / AMD 选 `linux-amd64`。需要 Docker Desktop 或 Docker Engine 和 **Compose v2.24.4+**，无需安装 Node.js。
 
 解压后进入版本目录，执行 `sh flowline.sh install`。已有实例则执行 `sh flowline.sh upgrade`：先备份并校验，再保留数据卷、配置与原端口升级。完整命令见[安装与升级](docs/INSTALLATION.md)。
 
@@ -504,3 +506,12 @@ Flowline 采用 [MIT License](LICENSE)。第三方依赖按各自许可证使用
 **从一个想法开始，把下一步画出来。**
 
 </div>
+
+## 合作与交流
+
+如果你想一起做项目、共建模板，或聊聊 Flowline 在团队里的用法，欢迎联系我。
+
+- 邮箱　[xiaankang163@163.com](mailto:xiaankang163@163.com)
+- 微信　`xiaak4599`
+
+<img src="docs/images/wechat.svg" width="180" height="180" alt="微信扫码添加好友，微信号 xiaak4599">

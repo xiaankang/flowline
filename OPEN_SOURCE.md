@@ -28,6 +28,17 @@ GitHub Actions 仅使用合成测试数据，包含测试、构建和隔离 Dock
 
 每次发布先完成该提交的自动检查、本地 Docker 升级与数据读回，再为同一提交创建标签及 GitHub Release；发布说明注明功能变化、验收范围及升级要求。正式 `1.0.0` 的数值低于开发编号，因此需要在 GitHub 明确将它设为最新正式版本，不按历史版本号大小判断。未通过的验收或尚未完成的部署不写成已完成。
 
+v1.7.0 之后，工作流按 `package.json` 中的正式版本号选择安装包。历史版本及附件保持原样。
+
+| 版本 | 必需安装包 | 上传的附件数（含同名 `.sha256`） |
+| --- | --- | --- |
+| 功能版和补丁版，如 `1.8.0`、`2.0.1` | Linux Docker amd64、arm64 | 4 |
+| 大版本 `N.0.0`（N 为正整数），如 `2.0.0` | 两个 Linux Docker 包，加 Windows x64、macOS arm64 和 macOS x64 | 10 |
+
+每次封版都要验证两种架构的 Docker 安装与升级。仅大版本运行桌面打包、新装及升级检查。维护者在大版本封版时更新 [README](README.md#quick-start) 和[桌面下载页](desktop/README.md)中的桌面版本与链接。小版本保留上次桌面版下载入口。
+
+`node scripts/release.mjs --plan` 仅校验封版信息并输出打包范围。发布作业通过 `scripts/publish-release-assets.mjs` 重新核对范围，验证安装包后再创建标签和发布。按 [GitHub Actions 的作业依赖规则](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds)，仅当计划为 Docker 版时才允许跳过桌面作业。必需作业失败、取消或跳过都不能发布。
+
 GitHub Actions 仅在 `main` 收到明确的封版提交时自动发布：提交标题必须恰好为 `release: v<package.json 版本号>`，例如 `release: v1.2.0`；`CHANGELOG.md` 的最新章节必须是同一版本且包含说明。普通提交、拉取请求和手动运行 CI 都不会触发发布。发布作业等待同一提交的测试、构建、隔离 Docker 与重启持久化检查全部成功，随后再次通过 GitHub API 核对 `main` 仍指向该提交。
 
-发布脚本只创建指向已测试提交的版本标签和正式 GitHub Release，不强制移动标签，也不覆盖已有发布。重跑时，仅接受标签提交、版本名称与说明全部一致的发布；冲突或分支已前进时停止。若标签已创建但发布中断，保留标签，满足同样条件后可重跑。说明直接取自最新版本记录；无部署步骤，也不上传本地验收文件。仅发布作业授予 `contents: write`，使用 GitHub 自动提供的 `GITHUB_TOKEN`；测试作业保持只读，不需要个人令牌、模型或部署密钥。
+发布脚本不强制移动标签，也不覆盖已有发布。重跑时，仅接受标签提交、版本名称与说明全部一致的发布。冲突或分支已前进时停止。若标签已创建但发布中断，保留标签，满足同样条件后可重跑。发布说明取自最新版本记录，纯 Docker 版本另附桌面下载指引。工作流不部署服务，也不上传本地验收文件。仅发布作业授予 `contents: write`，使用 GitHub 自动提供的 `GITHUB_TOKEN`。测试作业保持只读，不需要个人令牌、模型或部署密钥。

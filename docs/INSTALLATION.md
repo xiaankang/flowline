@@ -72,8 +72,8 @@ docker exec flowline-local-app-1 node scripts/backup.mjs
 
 Release 只从通过自动检查的 main 提交创建。CI 分别在原生 amd64、arm64 Linux runner 构建包、安装、创建合成账号与私人/协作数据、再次升级并读回会话、作品、作品集和成员权限。包内记录版本、提交、可移植镜像指纹和 SHA-256；发布时再次校验包内容及 GitHub 返回的资产摘要。
 
-Windows x64、macOS arm64 和 macOS x64 桌面包也由[同一条 CI 工作流](../.github/workflows/ci.yml)检查。每个平台分别验证全新安装和从 v1.4.0 桌面版升级，使用临时账号和隔离数据，重启后读回作品。升级检查只下载使用旧安装包，保留原版本附件。
+v1.7.0 之后，小版本和补丁版仅提供上述两种 Linux Docker 部署包。发布 `N.0.0` 大版本时，Windows x64、macOS arm64 和 macOS x64 桌面包也由[同一条 CI 工作流](../.github/workflows/ci.yml)检查。每个平台分别验证全新安装和从 v1.4.0 桌面版升级，使用临时账号和隔离数据，重启后读回作品。升级检查只下载使用旧安装包，保留原版本附件。
 
-两种 Docker 包和三种桌面包的检查均须通过才可发布。具体结果见[对应提交的运行记录](https://github.com/xiaankang/flowline/actions/workflows/ci.yml)。这些检查覆盖默认配置，第三方代理、存储驱动和其他系统版本仍需按实际环境验证。
+每个版本要求的安装包均须通过检查才可发布。具体结果见[对应提交的运行记录](https://github.com/xiaankang/flowline/actions/workflows/ci.yml)。这些检查覆盖默认配置，第三方代理、存储驱动和其他系统版本仍需按实际环境验证。
 
 1.3.2 使用镜像内容与运行配置的规范化指纹，避免 Linux Docker 与 Docker Desktop 的本地 Image ID 表示不同而误拒绝同一个包。1.3.0 / 1.3.1 包遇到此提示时不会替换旧服务，请直接使用 1.3.2 或更新版本的包。
